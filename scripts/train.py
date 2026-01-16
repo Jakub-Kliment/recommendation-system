@@ -3,6 +3,9 @@ import sys
 import tensorflow as tf
 import tensorflow_recommenders as tfrs
 import numpy as np
+from dotenv import load_dotenv
+
+load_dotenv()
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
@@ -24,7 +27,7 @@ def train():
     
     
     item_embeddings = np.stack(items_df["item_embedding"].values)
-    items_ds = tf.data.Dataset.from_tensor_slices(item_embeddings)
+    items_ds = tf.data.Dataset.from_tensor_slices({"item_embedding": item_embeddings})
     
     task = tfrs.tasks.Retrieval(
         metrics=tfrs.metrics.FactorizedTopK(

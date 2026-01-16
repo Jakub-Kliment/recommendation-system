@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS Items (
     last_modification TIMESTAMP DEFAULT NOW(),
     lang VARCHAR(20),
     item_embedding vector(384),
-    item_tags_embedding vector (384)
+    item_tags_embedding vector (384),
+    item_retrieval_embedding vector(128)
 );
 
 CREATE TABLE IF NOT EXISTS ItemTags (

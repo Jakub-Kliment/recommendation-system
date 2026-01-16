@@ -9,6 +9,9 @@ class RetrievalModel(tfrs.Model):
         self.task = task
 
     def compute_loss(self, features, training=True):
+        if isinstance(features, tuple):
+            features = features[0]
+            
         user_embeddings = self.user_model(features)
         item_embeddings = self.item_model(features)
         return self.task(user_embeddings, item_embeddings)

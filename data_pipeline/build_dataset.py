@@ -1,9 +1,10 @@
 import tensorflow as tf
+import numpy as np
 
 from .load_users import load_users
 from .load_items import load_items
 from .load_interactions import load_interactions
-from models.utils import USER_FEATURES, ITEM_FEATURES
+from models.utils import USER_FEATURES, ITEM_FEATURES, INTERACTION_FEATURES
 
 
 def build_training_dataframe():
@@ -16,6 +17,22 @@ def build_training_dataframe():
     df = df.merge(items, on="item_id", how="inner")
 
     df = df.dropna(subset=["user_embedding", "item_embedding"])
+    
+    datetime_cols = ["created_at", "last_visit", "publish_date", "last_modification", "action_time"]
+    for col in datetime_cols:
+        if col in df.columns:
+            df[col] = df[col].astype("int64") // 10**9
+
+    if "duration" in df.columns:
+        df["duration"] = df["duration"].dt.total_seconds().fillna(0).astype("int32")
+
+    valid_cols = set(USER_FEATURES.keys()) | set(ITEM_FEATURES.keys()) | set(INTERACTION_FEATURES.keys())
+
+    valid_cols.add("user_embedding")
+    valid_cols.add("item_embedding")
+    
+    df = df[[c for c in df.columns if c in valid_cols]]
+
     return df
 
 
@@ -39,8 +56,14 @@ def _serialize_row(row):
 def build_tf_dataset(batch_size=128, shuffle=True, shuffle_buffer_size=10_000):
     """Builds a TF Dataset from the training dataframe."""
     df = build_training_dataframe()
+    
+    data_dict = dict(df)
+    
+    for col in ["user_embedding", "item_embedding"]:
+        if col in data_dict:
+            data_dict[col] = np.stack(data_dict[col].values)
 
-    ds = tf.data.Dataset.from_tensor_slices(dict(df))
+    ds = tf.data.Dataset.from_tensor_slices(data_dict)
     ds = ds.map(_serialize_row, num_parallel_calls=tf.data.AUTOTUNE)
 
     if shuffle:
