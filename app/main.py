@@ -49,20 +49,46 @@ def recommend(user_id: int, k: int = 10):
     cursor = conn.cursor()
 
     try:
-        cursor.execute("SELECT user_embedding FROM Users WHERE user_id = %s", (user_id,))
+        # Fetch full user profile
+        cursor.execute("""
+            SELECT 
+                user_embedding, 
+                age, 
+                gender, 
+                region, 
+                visits, 
+                pref_cat, 
+                subscription, 
+                device 
+            FROM Users 
+            WHERE user_id = %s
+        """, (user_id,))
+        
         result = cursor.fetchone()
         
         if not result:
             raise HTTPException(status_code=404, detail="User not found")
         
-        user_emb_str = result[0]
+        # Unpack result
+        user_emb_str, age, gender, region, visits, pref_cat, subscription, device = result
+        
+        # Parse embedding
         user_emb = np.fromstring(user_emb_str[1:-1], sep=",")
         
-        input_tensor = tf.convert_to_tensor([user_emb], dtype=tf.float32)
+        # Prepare inputs with dummy values for unused features to match SavedModel signature
+        inputs = {
+            "user_embedding": tf.convert_to_tensor([user_emb], dtype=tf.float32),
+            "age": tf.convert_to_tensor([age], dtype=tf.int64),
+            "gender": tf.convert_to_tensor([gender], dtype=tf.string),
+            "region": tf.convert_to_tensor([region], dtype=tf.string),
+            "visits": tf.convert_to_tensor([visits], dtype=tf.int64),
+            "pref_cat": tf.convert_to_tensor([pref_cat], dtype=tf.string),
+            "subscription": tf.convert_to_tensor([subscription], dtype=tf.string),
+            "device": tf.convert_to_tensor([device], dtype=tf.string),
+        }
         
-        inputs = {}
-        inputs["user_embedding"] = input_tensor
-        
+        # Populate dummy values for remaining User features (e.g. user_id, timestamps) 
+        # and Item features required by the SavedModel signature
         for features_dict in [USER_FEATURES, ITEM_FEATURES]:
             for key in features_dict:
                 if key in inputs:
@@ -80,6 +106,7 @@ def recommend(user_id: int, k: int = 10):
         except Exception:
             # Fallback to signature
             concrete_func = user_model.signatures["serving_default"]
+            # Pass as kwargs
             out_dict = concrete_func(**inputs)
             query_vector = out_dict[list(out_dict.keys())[0]]
         

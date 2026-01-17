@@ -12,22 +12,53 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from models.user_model import UserModel
 from models.item_model import ItemModel
 from models.retrieval_model import RetrievalModel
-from data_pipeline.build_dataset import build_tf_dataset
+from data_pipeline.build_dataset import build_tf_dataset, build_training_dataframe
 from data_pipeline.load_items import load_items
 
 def train():
     print("Loading data...")
-    train_ds = build_tf_dataset(batch_size=128)
+    # Load raw dataframe for feature extraction
+    train_df = build_training_dataframe()
     
-    user_model = UserModel()
-    item_model = ItemModel()
+    # Compute vocabularies for categorical features (User + Item)
+    vocabularies = {}
+    user_cat_features = ["gender", "region", "pref_cat", "subscription", "device"]
+    item_cat_features = ["category", "lang"]
+    
+    for feature in user_cat_features + item_cat_features:
+        vocabularies[feature] = train_df[feature].unique().tolist()
+        print(f"Feature '{feature}' vocabulary size: {len(vocabularies[feature])}")
+
+    # Initialize User Model with vocabularies
+    print("Initializing User Model...")
+    user_model = UserModel(vocabularies=vocabularies)
+    
+    # Adapt Normalization layers
+    print("Adapting numerical features...")
+    user_model.adapt_numerical_features(train_df)
+    
+    # Initialize Item Model with vocabularies
+    print("Initializing Item Model...")
+    item_model = ItemModel(vocabularies=vocabularies)
+
+    # Build TF Dataset
+    train_ds = build_tf_dataset(batch_size=128)
 
     print("Preparing candidates...")
     items_df = load_items()
     
+    # Convert dataframe to dictionary of numpy arrays for TF
+    items_dict = dict(items_df)
     
-    item_embeddings = np.stack(items_df["item_embedding"].values)
-    items_ds = tf.data.Dataset.from_tensor_slices({"item_embedding": item_embeddings})
+    # Filter to only relevant columns to avoid None/unsupported types
+    # item_tags_embedding is often None and causes issues
+    valid_item_cols = {"item_id", "category", "lang", "item_embedding", "title"}
+    items_dict = {k: v for k, v in items_dict.items() if k in valid_item_cols}
+
+    if "item_embedding" in items_dict:
+        items_dict["item_embedding"] = np.stack(items_dict["item_embedding"].values)
+        
+    items_ds = tf.data.Dataset.from_tensor_slices(items_dict)
     
     task = tfrs.tasks.Retrieval(
         metrics=tfrs.metrics.FactorizedTopK(

@@ -38,22 +38,39 @@ def index_items():
     
     item_ids = items_df["item_id"].values
     embeddings_raw = np.stack(items_df["item_embedding"].values)
+    categories = items_df["category"].values
+    langs = items_df["lang"].values
+    titles = items_df["title"].values
     
     for i in range(0, len(items_df), batch_size):
         end = min(i + batch_size, len(items_df))
         batch_ids = item_ids[i:end]
         batch_emb_raw = embeddings_raw[i:end]
+        batch_cats = categories[i:end]
+        batch_langs = langs[i:end]
+        batch_titles = titles[i:end]
 
-        input_tensor = tf.convert_to_tensor(batch_emb_raw, dtype=tf.float32)
+        input_id = tf.convert_to_tensor(batch_ids, dtype=tf.int64)
+        input_emb = tf.convert_to_tensor(batch_emb_raw, dtype=tf.float32)
+        input_cat = tf.convert_to_tensor(batch_cats, dtype=tf.string)
+        input_lang = tf.convert_to_tensor(batch_langs, dtype=tf.string)
+        input_title = tf.convert_to_tensor(batch_titles, dtype=tf.string)
+        
+        inputs = {
+            "item_id": input_id,
+            "item_embedding": input_emb,
+            "category": input_cat,
+            "lang": input_lang,
+            "title": input_title
+        }
         
         try:
-            inputs = {"item_embedding": input_tensor}
             projected_embeddings = item_model(inputs)
         except Exception:
             concrete_func = item_model.signatures["serving_default"]
-
-            result = concrete_func(item_embedding=input_tensor)
-
+            # The serving signature expects specific arguments.
+            result = concrete_func(**inputs)
+            # Extract the first output (usually the prediction)
             projected_embeddings = result[list(result.keys())[0]]
 
         projected_np = projected_embeddings.numpy()
