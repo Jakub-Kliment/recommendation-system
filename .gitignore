@@ -9,3 +9,8 @@
 saved_models/
 data/raw/
 data/processed/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/

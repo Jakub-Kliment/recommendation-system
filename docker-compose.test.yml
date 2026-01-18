@@ -1,0 +1,13 @@
+services:
+  test_runner:
+    build: .
+    image: newsletter_app:test
+    volumes:
+      - .:/app
+    environment:
+      - POSTGRES_HOST=localhost
+      - POSTGRES_USER=jakub
+      - POSTGRES_PASSWORD=dbmodel
+      - POSTGRES_DB=recommendation
+    command: pytest -v
+    network_mode: host

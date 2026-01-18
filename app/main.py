@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import os
 import sys
 import numpy as np
@@ -15,12 +16,10 @@ from models.utils import USER_FEATURES, ITEM_FEATURES
 
 load_dotenv()
 
-app = FastAPI(title="Newsletter Recommender API")
-
 user_model = None
 
-@app.on_event("startup")
-def load_model():
+@asynccontextmanager
+async def lifespan(app: FastAPI):
     global user_model
     model_path = os.path.join(os.path.dirname(__file__), '../saved_models/user_tower')
     try:
@@ -29,6 +28,10 @@ def load_model():
     except Exception as e:
         print(f"Error loading model: {e}")
         pass
+    yield
+    # Clean up resources if needed
+
+app = FastAPI(title="Newsletter Recommender API", lifespan=lifespan)
 
 class Recommendation(BaseModel):
     item_id: int
@@ -132,6 +135,8 @@ def recommend(user_id: int, k: int = 10):
             
         return recommendations
 
+    except HTTPException as ie:
+        raise ie
     except Exception as e:
         print(f"Error during recommendation: {e}")
         raise HTTPException(status_code=500, detail=str(e))
