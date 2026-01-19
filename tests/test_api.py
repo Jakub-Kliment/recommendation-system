@@ -88,3 +88,65 @@ def test_recommend_model_not_loaded():
     
     assert response.status_code == 500
     assert response.json()["detail"] == "Model not loaded"
+
+@patch("app.main.redis_client")
+def test_recommend_cache_hit(mock_redis):
+    # Mock Cached Data
+    cached_recs = [
+        {"item_id": 201, "title": "Cached Item", "category": "News", "score": 0.99}
+    ]
+    import json
+    mock_redis.get.return_value = json.dumps(cached_recs)
+    
+    # Ensure user_model is not None to pass the first check
+    with patch("app.main.user_model", MagicMock()):
+        response = client.get("/recommend/1")
+        
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data) == 1
+    assert data[0]["item_id"] == 201
+    assert data[0]["title"] == "Cached Item"
+    
+    # Verify Redis get was called
+    mock_redis.get.assert_called_with("rec:1:10")
+
+@patch("app.main.get_connection")
+@patch("app.main.redis_client")
+def test_recommend_cache_miss_saves_to_redis(mock_redis, mock_get_connection):
+    # Mock Redis Miss
+    mock_redis.get.return_value = None
+    
+    # Mock DB & Model (Same as success test)
+    mock_conn = MagicMock()
+    mock_cursor = MagicMock()
+    mock_get_connection.return_value = mock_conn
+    mock_conn.cursor.return_value = mock_cursor
+    
+    dummy_emb_list = [0.1] * 384
+    dummy_emb_str = str(dummy_emb_list)
+    mock_cursor.fetchone.return_value = (dummy_emb_str, 25, 'male', 'US', 10, 'Tech', 'free', 'mobile')
+    
+    mock_cursor.fetchall.return_value = [
+        (101, "New Item", "Tech", 0.95)
+    ]
+    
+    mock_model = MagicMock()
+    mock_output_tensor = MagicMock()
+    mock_output_tensor.numpy.return_value = np.zeros((1, 128), dtype=np.float32)
+    mock_model.return_value = mock_output_tensor
+
+    with patch("app.main.user_model", mock_model):
+        response = client.get("/recommend/1")
+        
+    assert response.status_code == 200
+    data = response.json()
+    assert data[0]["item_id"] == 101
+    
+    # Verify Redis setex was called to cache the result
+    assert mock_redis.setex.called
+    args, _ = mock_redis.setex.call_args
+    # args: (key, time, value)
+    assert args[0] == "rec:1:10"
+    assert args[1] == 3600
+    assert "New Item" in args[2]

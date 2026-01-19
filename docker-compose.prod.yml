@@ -27,15 +27,24 @@ services:
       - POSTGRES_DB=${POSTGRES_DB}
       - POSTGRES_HOST=localhost
       - POSTGRES_PORT=5432
+      - REDIS_HOST=localhost
+      - REDIS_PORT=6379
     depends_on:
       - db
+      - cache
+    restart: always
+    network_mode: host
+
+  cache:
+    image: redis:alpine
+    container_name: newsletter_cache_prod
     restart: always
     network_mode: host
 
   worker:
     image: newsletter_app:prod
     container_name: newsletter_worker_prod
-    command: tail -f /dev/null 
+    command: python scripts/scheduler.py
     volumes:
       - ./saved_models:/app/saved_models
       - ./data:/app/data
@@ -45,8 +54,11 @@ services:
       - POSTGRES_DB=${POSTGRES_DB}
       - POSTGRES_HOST=localhost
       - POSTGRES_PORT=5432
+      - REDIS_HOST=localhost
+      - REDIS_PORT=6379
     depends_on:
       - db
+      - cache
     network_mode: host
 
 volumes:

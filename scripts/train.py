@@ -72,14 +72,17 @@ def train():
     print("Starting training...")
     model.fit(train_ds, epochs=3)
     
-    base_save_path = os.path.join(os.path.dirname(__file__), '../saved_models')
+    from datetime import datetime
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    
+    base_save_path = os.path.join(os.path.dirname(__file__), f'../saved_models/{timestamp}')
     os.makedirs(base_save_path, exist_ok=True)
     
-    print("Saving User Tower...")
+    print(f"Saving User Tower to version {timestamp}...")
     user_save_path = os.path.join(base_save_path, 'user_tower')
     tf.saved_model.save(user_model, user_save_path)
     
-    print("Saving Item Tower...")
+    print(f"Saving Item Tower to version {timestamp}...")
     item_save_path = os.path.join(base_save_path, 'item_tower')
     tf.saved_model.save(item_model, item_save_path)
     

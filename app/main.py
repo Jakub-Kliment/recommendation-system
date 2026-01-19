@@ -1,13 +1,23 @@
+import logging
+import json
+import redis
 from contextlib import asynccontextmanager
 import os
 import sys
 import numpy as np
 import tensorflow as tf
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 from typing import List
 import psycopg2
 from dotenv import load_dotenv
+
+# Configure Logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+)
+logger = logging.getLogger("recsys_api")
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
@@ -17,17 +27,49 @@ from models.utils import USER_FEATURES, ITEM_FEATURES
 load_dotenv()
 
 user_model = None
+redis_client = None
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global user_model
-    model_path = os.path.join(os.path.dirname(__file__), '../saved_models/user_tower')
+    global user_model, redis_client
+    
+    # Initialize Redis
     try:
-        user_model = tf.saved_model.load(model_path)
-        print("User tower model loaded successfully.")
+        redis_host = os.getenv("REDIS_HOST", "localhost")
+        redis_port = int(os.getenv("REDIS_PORT", 6379))
+        redis_client = redis.Redis(host=redis_host, port=redis_port, db=0, decode_responses=True)
+        redis_client.ping()
+        logger.info(f"Connected to Redis at {redis_host}:{redis_port}")
     except Exception as e:
-        print(f"Error loading model: {e}")
-        pass
+        logger.warning(f"Could not connect to Redis: {e}. Caching will be disabled.")
+        redis_client = None
+
+    base_path = os.path.join(os.path.dirname(__file__), '../saved_models')
+    
+    # Find all subdirectories that look like timestamps
+    try:
+        if os.path.exists(base_path):
+            subdirs = [d for d in os.listdir(base_path) if os.path.isdir(os.path.join(base_path, d))]
+            subdirs.sort(reverse=True) 
+        else:
+            subdirs = []
+            
+        if not subdirs:
+             logger.warning("No saved models found in saved_models/")
+        else:
+            latest_version = subdirs[0]
+            model_path = os.path.join(base_path, latest_version, 'user_tower')
+            logger.info(f"Loading User Tower model from version: {latest_version}")
+            
+            try:
+                user_model = tf.saved_model.load(model_path)
+                logger.info("User tower model loaded successfully.")
+            except Exception as e:
+                logger.error(f"Error loading model from {model_path}: {e}")
+                pass
+    except Exception as e:
+        logger.error(f"Error scanning for models: {e}")
+
     yield
     # Clean up resources if needed
 
@@ -39,6 +81,13 @@ class Recommendation(BaseModel):
     category: str
     score: float
 
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    logger.info(f"Incoming request: {request.method} {request.url}")
+    response = await call_next(request)
+    logger.info(f"Request completed: {response.status_code}")
+    return response
+
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
@@ -46,7 +95,19 @@ def health_check():
 @app.get("/recommend/{user_id}", response_model=List[Recommendation])
 def recommend(user_id: int, k: int = 10):
     if user_model is None:
+        logger.error("Recommendation requested but model is not loaded.")
         raise HTTPException(status_code=500, detail="Model not loaded")
+
+    # Check Cache
+    cache_key = f"rec:{user_id}:{k}"
+    if redis_client:
+        try:
+            cached_data = redis_client.get(cache_key)
+            if cached_data:
+                logger.info(f"Cache Hit for user {user_id}")
+                return json.loads(cached_data)
+        except Exception as e:
+            logger.warning(f"Redis error: {e}")
 
     conn = get_connection()
     cursor = conn.cursor()
@@ -70,6 +131,7 @@ def recommend(user_id: int, k: int = 10):
         result = cursor.fetchone()
         
         if not result:
+            logger.warning(f"User not found: {user_id}")
             raise HTTPException(status_code=404, detail="User not found")
         
         # Unpack result
@@ -132,13 +194,21 @@ def recommend(user_id: int, k: int = 10):
                 "category": row[2],
                 "score": float(row[3])
             })
-            
+        
+        # Save to Cache
+        if redis_client:
+            try:
+                redis_client.setex(cache_key, 3600, json.dumps(recommendations))
+            except Exception as e:
+                logger.warning(f"Failed to cache result: {e}")
+
+        logger.info(f"Served {len(recommendations)} recommendations for user {user_id} (Cache Miss)")
         return recommendations
 
     except HTTPException as ie:
         raise ie
     except Exception as e:
-        print(f"Error during recommendation: {e}")
+        logger.error(f"Error during recommendation for user {user_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         cursor.close()

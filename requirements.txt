@@ -9,3 +9,5 @@ uvicorn
 python-dotenv
 pytest
 httpx
+redis
+apscheduler
