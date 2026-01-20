@@ -2,16 +2,18 @@ import logging
 import json
 import redis
 import asyncio
+import subprocess
 from contextlib import asynccontextmanager
 import os
 import sys
 import numpy as np
 import tensorflow as tf
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, BackgroundTasks
 from pydantic import BaseModel
 from typing import List
 import psycopg2
 from dotenv import load_dotenv
+from prometheus_fastapi_instrumentator import Instrumentator
 
 # Configure Logging
 logging.basicConfig(
@@ -39,8 +41,6 @@ async def lifespan(app: FastAPI):
         redis_host = os.getenv("REDIS_HOST", "localhost")
         redis_port = int(os.getenv("REDIS_PORT", 6379))
         redis_client = redis.Redis(host=redis_host, port=redis_port, db=0, decode_responses=True)
-        # Use awaitable ping if using async redis, but here we use sync redis in a sync context (lifespan is async but setup is sync)
-        # Actually standard redis-py is blocking.
         await asyncio.to_thread(redis_client.ping)
         logger.info(f"Connected to Redis at {redis_host}:{redis_port}")
     except Exception as e:
@@ -65,7 +65,6 @@ async def lifespan(app: FastAPI):
             logger.info(f"Loading User Tower model from version: {latest_version}")
             
             try:
-                # Load model in thread to avoid blocking startup
                 user_model = await asyncio.to_thread(tf.saved_model.load, model_path)
                 logger.info("User tower model loaded successfully.")
             except Exception as e:
@@ -79,11 +78,21 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Newsletter Recommender API", lifespan=lifespan)
 
+# Instrument Prometheus
+Instrumentator().instrument(app).expose(app)
+
 class Recommendation(BaseModel):
     item_id: str
     title: str
     category: str
     score: float
+
+class InteractionEvent(BaseModel):
+    user_id: str
+    item_id: str
+    interaction_type: str
+    duration: int = 0
+    event_data: dict = None
 
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
@@ -95,6 +104,70 @@ async def log_requests(request: Request, call_next):
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
+
+# -----------------------------------------------------------------------------
+# Retraining Trigger
+# -----------------------------------------------------------------------------
+
+def _run_training_job():
+    logger.info("Starting manual training job...")
+    try:
+        script_path = os.path.join(os.path.dirname(__file__), '../scripts/train.py')
+        result = subprocess.run(['python3', script_path], capture_output=True, text=True)
+        if result.returncode == 0:
+            logger.info("Manual training completed successfully.")
+            logger.info(result.stdout)
+        else:
+            logger.error("Manual training failed.")
+            logger.error(result.stderr)
+    except Exception as e:
+        logger.error(f"Error executing manual training job: {e}")
+
+@app.post("/admin/retrain")
+async def trigger_retraining(background_tasks: BackgroundTasks):
+    background_tasks.add_task(_run_training_job)
+    logger.info("Received manual retraining request. Job queued in background.")
+    return {"status": "training_started"}
+
+# -----------------------------------------------------------------------------
+# Interaction Tracking
+# -----------------------------------------------------------------------------
+
+def _save_interaction(event: InteractionEvent):
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("""
+            INSERT INTO Interactions (user_id, item_id, interaction_type, duration, event_data, action_time)
+            VALUES (%s, %s, %s, make_interval(secs => %s), %s, NOW())
+        """, (
+            event.user_id, 
+            event.item_id, 
+            event.interaction_type, 
+            event.duration, 
+            json.dumps(event.event_data) if event.event_data else None
+        ))
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        raise e
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/track")
+async def track(event: InteractionEvent):
+    try:
+        await asyncio.to_thread(_save_interaction, event)
+        logger.info(f"Tracked interaction: {event.interaction_type} for user {event.user_id} on item {event.item_id}")
+        return {"status": "captured"}
+    except Exception as e:
+        logger.error(f"Error saving interaction: {e}")
+        raise HTTPException(status_code=500, detail="Failed to save interaction")
+
+# -----------------------------------------------------------------------------
+# Recommendation
+# -----------------------------------------------------------------------------
 
 def _fetch_user_profile(user_id: str):
     conn = get_connection()
@@ -157,9 +230,6 @@ async def recommend(user_id: str, k: int = 10):
     cache_key = f"rec:{user_id}:{k}"
     if redis_client:
         try:
-            # Redis get is fast, but technically blocking. 
-            # For microsecond latency, we can keep it sync or wrap it. 
-            # Wrapping adds overhead. Let's keep it sync for now or wrap if needed.
             cached_data = await asyncio.to_thread(redis_client.get, cache_key)
             if cached_data:
                 logger.info(f"Cache Hit for user {user_id}")
@@ -168,7 +238,7 @@ async def recommend(user_id: str, k: int = 10):
             logger.warning(f"Redis error: {e}")
 
     try:
-        # 1. Fetch User Profile (Blocking I/O)
+        # 1. Fetch User Profile
         result = await asyncio.to_thread(_fetch_user_profile, user_id)
         
         if not result:
@@ -178,7 +248,7 @@ async def recommend(user_id: str, k: int = 10):
         # Unpack result
         user_emb_str, age, gender, region, visits, pref_cat, subscription, device = result
         
-        # Parse embedding (Fast CPU op)
+        # Parse embedding
         user_emb = np.fromstring(user_emb_str[1:-1], sep=",")
         
         # Prepare inputs
@@ -205,10 +275,10 @@ async def recommend(user_id: str, k: int = 10):
                 else:
                     inputs[key] = tf.constant([0], dtype=tf.int64)
 
-        # 2. Predict (Blocking CPU)
+        # 2. Predict
         query_vector_list = await asyncio.to_thread(_predict_user_embedding, inputs)
         
-        # 3. Search Items (Blocking I/O)
+        # 3. Search Items
         rows = await asyncio.to_thread(_search_items, query_vector_list, k)
         
         recommendations = []
@@ -220,7 +290,7 @@ async def recommend(user_id: str, k: int = 10):
                 "score": float(row[3])
             })
         
-        # Save to Cache (Blocking I/O)
+        # Save to Cache
         if redis_client:
             try:
                 await asyncio.to_thread(redis_client.setex, cache_key, 3600, json.dumps(recommendations))

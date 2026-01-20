@@ -143,3 +143,39 @@ def test_recommend_cache_miss_saves_to_redis(mock_redis, mock_get_connection):
     assert args[0] == "rec:user_123:10"
     assert args[1] == 3600
     assert "New Item" in args[2]
+
+@patch("app.main.get_connection")
+def test_track_interaction(mock_get_connection):
+    mock_conn = MagicMock()
+    mock_cursor = MagicMock()
+    mock_get_connection.return_value = mock_conn
+    mock_conn.cursor.return_value = mock_cursor
+    
+    payload = {
+        "user_id": "user_123",
+        "item_id": "item_456",
+        "interaction_type": "click",
+        "duration": 30,
+        "event_data": {"source": "web"}
+    }
+    
+    response = client.post("/track", json=payload)
+    
+    assert response.status_code == 200
+    assert response.json() == {"status": "captured"}
+    
+    # Verify DB Insert
+    mock_cursor.execute.assert_called_once()
+    sql_call = mock_cursor.execute.call_args[0][0]
+    params = mock_cursor.execute.call_args[0][1]
+    
+    assert "INSERT INTO Interactions" in sql_call
+    assert params[0] == "user_123"
+    assert params[1] == "item_456"
+    assert params[2] == "click"
+    # duration
+    assert params[3] == 30
+    # event_data json
+    assert '"source": "web"' in params[4]
+    
+    mock_conn.commit.assert_called_once()

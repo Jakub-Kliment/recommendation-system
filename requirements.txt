@@ -11,3 +11,4 @@ pytest
 httpx
 redis
 apscheduler
+prometheus-fastapi-instrumentator
