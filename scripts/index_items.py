@@ -50,7 +50,7 @@ def index_items():
         batch_langs = langs[i:end]
         batch_titles = titles[i:end]
 
-        input_id = tf.convert_to_tensor(batch_ids, dtype=tf.int64)
+        input_id = tf.convert_to_tensor(batch_ids, dtype=tf.string)
         input_emb = tf.convert_to_tensor(batch_emb_raw, dtype=tf.float32)
         input_cat = tf.convert_to_tensor(batch_cats, dtype=tf.string)
         input_lang = tf.convert_to_tensor(batch_langs, dtype=tf.string)
@@ -79,7 +79,7 @@ def index_items():
             emb_vector = projected_np[j].tolist()
             cursor.execute(
                 "UPDATE Items SET item_retrieval_embedding = %s WHERE item_id = %s",
-                (str(emb_vector), int(item_id))
+                (str(emb_vector), item_id)
             )
             
         conn.commit()

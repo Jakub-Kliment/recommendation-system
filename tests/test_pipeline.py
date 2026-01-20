@@ -15,7 +15,7 @@ from data_pipeline.build_dataset import build_training_dataframe, build_tf_datas
 def mock_data():
     # Users
     users_df = pd.DataFrame({
-        "user_id": [1, 2],
+        "user_id": ["user_1", "user_2"],
         "user_embedding": [np.zeros(384), np.zeros(384)],
         "age": [25, 30],
         "created_at": pd.to_datetime(["2023-01-01", "2023-01-02"])
@@ -23,7 +23,7 @@ def mock_data():
     
     # Items
     items_df = pd.DataFrame({
-        "item_id": [101, 102],
+        "item_id": ["item_101", "item_102"],
         "item_embedding": [np.zeros(384), np.zeros(384)],
         "category": ["Tech", "Health"],
         "publish_date": pd.to_datetime(["2023-01-01", "2023-01-02"])
@@ -31,8 +31,8 @@ def mock_data():
     
     # Interactions
     interactions_df = pd.DataFrame({
-        "user_id": [1, 1, 2],
-        "item_id": [101, 102, 101],
+        "user_id": ["user_1", "user_1", "user_2"],
+        "item_id": ["item_101", "item_102", "item_101"],
         "interaction_type": ["click", "view", "click"],
         "action_time": pd.to_datetime(["2023-01-03", "2023-01-04", "2023-01-05"]),
         "duration": [pd.Timedelta(seconds=10), pd.Timedelta(seconds=20), pd.Timedelta(seconds=30)]

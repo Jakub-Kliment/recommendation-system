@@ -22,9 +22,9 @@ def seed_data(db_connection):
     cursor = db_connection.cursor()
     
     # IDs for test data
-    test_user_id = 9999
-    test_item_id_1 = 9991
-    test_item_id_2 = 9992
+    test_user_id = "user_9999"
+    test_item_id_1 = "item_9991"
+    test_item_id_2 = "item_9992"
     
     # Cleanup previous runs
     cursor.execute("DELETE FROM Interactions WHERE user_id = %s;", (test_user_id,))

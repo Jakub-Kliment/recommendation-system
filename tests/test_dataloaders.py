@@ -14,8 +14,8 @@ from data_pipeline.load_interactions import load_interactions
 def test_load_users(seed_data):
     df = load_users()
     
-    # Check if the dataframe contains our test user (9999)
-    test_user = df[df["user_id"] == 9999]
+    # Check if the dataframe contains our test user (user_9999)
+    test_user = df[df["user_id"] == "user_9999"]
     assert not test_user.empty
     
     # Verify columns and types
@@ -32,7 +32,7 @@ def test_load_items(seed_data):
     df = load_items()
     
     # Check if the dataframe contains our test items
-    target_item = df[df["item_id"] == 9991]
+    target_item = df[df["item_id"] == "item_9991"]
     assert not target_item.empty
     
     # Verify columns
@@ -50,7 +50,7 @@ def test_load_interactions(seed_data):
     df = load_interactions()
     
     # Check for our test interaction
-    interaction = df[(df["user_id"] == 9999) & (df["item_id"] == 9991)]
+    interaction = df[(df["user_id"] == "user_9999") & (df["item_id"] == "item_9991")]
     assert not interaction.empty
     
     # Verify columns

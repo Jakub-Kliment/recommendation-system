@@ -37,7 +37,7 @@ def test_full_recommendation_flow(seed_data):
     
     # Patch the global user_model in app.main
     with patch("app.main.user_model", mock_model):
-        response = client.get("/recommend/9999")
+        response = client.get("/recommend/user_9999")
         
     assert response.status_code == 200
     data = response.json()
@@ -47,7 +47,7 @@ def test_full_recommendation_flow(seed_data):
     
     # Check top result
     top_item = data[0]
-    assert top_item["item_id"] == 9991
+    assert top_item["item_id"] == "item_9991"
     assert top_item["title"] == "Integration Target"
     
     # The score should be close to 1.0 (Cosine similarity of identical vectors)
@@ -56,7 +56,7 @@ def test_full_recommendation_flow(seed_data):
     
     # If the noise item is present, it should have a lower score
     if len(data) > 1:
-        # Check if item 9992 is in there
-        noise_item = next((i for i in data if i["item_id"] == 9992), None)
+        # Check if item 'item_9992' is in there
+        noise_item = next((i for i in data if i["item_id"] == "item_9992"), None)
         if noise_item:
             assert noise_item["score"] < top_item["score"]

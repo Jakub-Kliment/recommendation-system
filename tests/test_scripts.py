@@ -22,7 +22,7 @@ from scripts.train import train
 def test_index_items_success(mock_tf_load, mock_load_items, mock_get_connection):
     # 1. Mock Data Loading
     items_df = pd.DataFrame({
-        "item_id": [101, 102],
+        "item_id": ["item_101", "item_102"],
         "item_embedding": [np.zeros(384), np.zeros(384)],
         "category": ["Tech", "Health"],
         "lang": ["en", "fr"],
@@ -68,7 +68,7 @@ def test_index_items_success(mock_tf_load, mock_load_items, mock_get_connection)
     sql_params = sql_call_1[0][1]
     
     assert "UPDATE Items SET item_retrieval_embedding" in sql_query
-    assert sql_params[1] == 101 # Item ID
+    assert sql_params[1] == "item_101" # Item ID
     # The embedding string should represent the vector of ones
     assert str([1.0]*128) in sql_params[0] 
 
@@ -109,7 +109,7 @@ def test_train_script_flow(mock_build_df, mock_build_ds, mock_load_items, mock_r
     mock_build_ds.return_value = mock_train_ds
     
     items_df = pd.DataFrame({
-        "item_id": [1],
+        "item_id": ["item_1"],
         "category": ["Tech"],
         "lang": ["en"],
         "item_embedding": [np.zeros(384)],

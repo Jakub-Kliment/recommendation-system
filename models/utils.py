@@ -4,15 +4,15 @@ import tensorflow as tf
 # Users
 # ------------------------------------------
 USER_FEATURES = {
-    "user_id": tf.int32,
-    "age": tf.int32,
+    "user_id": tf.string,
+    "age": tf.int64,
     "gender": tf.string,
     "region": tf.string,
-    "visits": tf.int32,
+    "visits": tf.int64,
     "pref_cat": tf.string,
     "subscription": tf.string,
-    "created_at": tf.timestamp,
-    "last_visit": tf.timestamp,
+    "created_at": tf.int64,
+    "last_visit": tf.int64,
     "device": tf.string,
     "user_embedding": tf.float32,  # vector(384)
 }
@@ -26,11 +26,11 @@ USER_SHAPES = {
 # Items
 # ------------------------------------------
 ITEM_FEATURES = {
-    "item_id": tf.int32,
+    "item_id": tf.string,
     "category": tf.string,
     "title": tf.string,
-    "publish_date": tf.timestamp,
-    "last_modification": tf.timestamp,
+    "publish_date": tf.int64,
+    "last_modification": tf.int64,
     "lang": tf.string,
     "item_embedding": tf.float32,
 }
@@ -43,12 +43,11 @@ ITEM_SHAPES = {
 # Interactions
 # ------------------------------------------
 INTERACTION_FEATURES = {
-    "interaction_id": tf.int32,
-    "user_id": tf.int32,
-    "item_id": tf.int32,
+    "interaction_id": tf.int64,
+    "user_id": tf.string,
+    "item_id": tf.string,
     "interaction_type": tf.string,
-    "action_time": tf.timestamp,
-    "duration": tf.int32,
-    
+    "action_time": tf.int64,
+    "duration": tf.int64,
 }
 

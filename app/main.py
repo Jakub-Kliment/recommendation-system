@@ -1,6 +1,7 @@
 import logging
 import json
 import redis
+import asyncio
 from contextlib import asynccontextmanager
 import os
 import sys
@@ -38,7 +39,9 @@ async def lifespan(app: FastAPI):
         redis_host = os.getenv("REDIS_HOST", "localhost")
         redis_port = int(os.getenv("REDIS_PORT", 6379))
         redis_client = redis.Redis(host=redis_host, port=redis_port, db=0, decode_responses=True)
-        redis_client.ping()
+        # Use awaitable ping if using async redis, but here we use sync redis in a sync context (lifespan is async but setup is sync)
+        # Actually standard redis-py is blocking.
+        await asyncio.to_thread(redis_client.ping)
         logger.info(f"Connected to Redis at {redis_host}:{redis_port}")
     except Exception as e:
         logger.warning(f"Could not connect to Redis: {e}. Caching will be disabled.")
@@ -62,7 +65,8 @@ async def lifespan(app: FastAPI):
             logger.info(f"Loading User Tower model from version: {latest_version}")
             
             try:
-                user_model = tf.saved_model.load(model_path)
+                # Load model in thread to avoid blocking startup
+                user_model = await asyncio.to_thread(tf.saved_model.load, model_path)
                 logger.info("User tower model loaded successfully.")
             except Exception as e:
                 logger.error(f"Error loading model from {model_path}: {e}")
@@ -76,7 +80,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Newsletter Recommender API", lifespan=lifespan)
 
 class Recommendation(BaseModel):
-    item_id: int
+    item_id: str
     title: str
     category: str
     score: float
@@ -92,28 +96,10 @@ async def log_requests(request: Request, call_next):
 def health_check():
     return {"status": "ok"}
 
-@app.get("/recommend/{user_id}", response_model=List[Recommendation])
-def recommend(user_id: int, k: int = 10):
-    if user_model is None:
-        logger.error("Recommendation requested but model is not loaded.")
-        raise HTTPException(status_code=500, detail="Model not loaded")
-
-    # Check Cache
-    cache_key = f"rec:{user_id}:{k}"
-    if redis_client:
-        try:
-            cached_data = redis_client.get(cache_key)
-            if cached_data:
-                logger.info(f"Cache Hit for user {user_id}")
-                return json.loads(cached_data)
-        except Exception as e:
-            logger.warning(f"Redis error: {e}")
-
+def _fetch_user_profile(user_id: str):
     conn = get_connection()
     cursor = conn.cursor()
-
     try:
-        # Fetch full user profile
         cursor.execute("""
             SELECT 
                 user_embedding, 
@@ -127,8 +113,63 @@ def recommend(user_id: int, k: int = 10):
             FROM Users 
             WHERE user_id = %s
         """, (user_id,))
-        
-        result = cursor.fetchone()
+        return cursor.fetchone()
+    finally:
+        cursor.close()
+        conn.close()
+
+def _predict_user_embedding(inputs):
+    global user_model
+    try:
+        query_vector = user_model(inputs)
+    except Exception:
+        # Fallback to signature
+        concrete_func = user_model.signatures["serving_default"]
+        # Pass as kwargs
+        out_dict = concrete_func(**inputs)
+        query_vector = out_dict[list(out_dict.keys())[0]]
+    
+    return query_vector.numpy()[0].tolist()
+
+def _search_items(query_vector_list, k):
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        sql = """
+        SELECT item_id, title, category, 1 - (item_retrieval_embedding <=> %s::vector) as similarity
+        FROM Items
+        ORDER BY item_retrieval_embedding <=> %s::vector
+        LIMIT %s
+        """
+        cursor.execute(sql, (str(query_vector_list), str(query_vector_list), k))
+        return cursor.fetchall()
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.get("/recommend/{user_id}", response_model=List[Recommendation])
+async def recommend(user_id: str, k: int = 10):
+    if user_model is None:
+        logger.error("Recommendation requested but model is not loaded.")
+        raise HTTPException(status_code=500, detail="Model not loaded")
+
+    # Check Cache
+    cache_key = f"rec:{user_id}:{k}"
+    if redis_client:
+        try:
+            # Redis get is fast, but technically blocking. 
+            # For microsecond latency, we can keep it sync or wrap it. 
+            # Wrapping adds overhead. Let's keep it sync for now or wrap if needed.
+            cached_data = await asyncio.to_thread(redis_client.get, cache_key)
+            if cached_data:
+                logger.info(f"Cache Hit for user {user_id}")
+                return json.loads(cached_data)
+        except Exception as e:
+            logger.warning(f"Redis error: {e}")
+
+    try:
+        # 1. Fetch User Profile (Blocking I/O)
+        result = await asyncio.to_thread(_fetch_user_profile, user_id)
         
         if not result:
             logger.warning(f"User not found: {user_id}")
@@ -137,10 +178,10 @@ def recommend(user_id: int, k: int = 10):
         # Unpack result
         user_emb_str, age, gender, region, visits, pref_cat, subscription, device = result
         
-        # Parse embedding
+        # Parse embedding (Fast CPU op)
         user_emb = np.fromstring(user_emb_str[1:-1], sep=",")
         
-        # Prepare inputs with dummy values for unused features to match SavedModel signature
+        # Prepare inputs
         inputs = {
             "user_embedding": tf.convert_to_tensor([user_emb], dtype=tf.float32),
             "age": tf.convert_to_tensor([age], dtype=tf.int64),
@@ -152,13 +193,11 @@ def recommend(user_id: int, k: int = 10):
             "device": tf.convert_to_tensor([device], dtype=tf.string),
         }
         
-        # Populate dummy values for remaining User features (e.g. user_id, timestamps) 
-        # and Item features required by the SavedModel signature
+        # Populate dummy values
         for features_dict in [USER_FEATURES, ITEM_FEATURES]:
             for key in features_dict:
                 if key in inputs:
                     continue
-                
                 if key == "item_embedding":
                      inputs[key] = tf.zeros((1, 384), dtype=tf.float32)
                 elif features_dict[key] == tf.string:
@@ -166,25 +205,11 @@ def recommend(user_id: int, k: int = 10):
                 else:
                     inputs[key] = tf.constant([0], dtype=tf.int64)
 
-        try:
-            query_vector = user_model(inputs)
-        except Exception:
-            # Fallback to signature
-            concrete_func = user_model.signatures["serving_default"]
-            # Pass as kwargs
-            out_dict = concrete_func(**inputs)
-            query_vector = out_dict[list(out_dict.keys())[0]]
+        # 2. Predict (Blocking CPU)
+        query_vector_list = await asyncio.to_thread(_predict_user_embedding, inputs)
         
-        query_vector_list = query_vector.numpy()[0].tolist()
-        
-        sql = """
-        SELECT item_id, title, category, 1 - (item_retrieval_embedding <=> %s::vector) as similarity
-        FROM Items
-        ORDER BY item_retrieval_embedding <=> %s::vector
-        LIMIT %s
-        """
-        cursor.execute(sql, (str(query_vector_list), str(query_vector_list), k))
-        rows = cursor.fetchall()
+        # 3. Search Items (Blocking I/O)
+        rows = await asyncio.to_thread(_search_items, query_vector_list, k)
         
         recommendations = []
         for row in rows:
@@ -195,10 +220,10 @@ def recommend(user_id: int, k: int = 10):
                 "score": float(row[3])
             })
         
-        # Save to Cache
+        # Save to Cache (Blocking I/O)
         if redis_client:
             try:
-                redis_client.setex(cache_key, 3600, json.dumps(recommendations))
+                await asyncio.to_thread(redis_client.setex, cache_key, 3600, json.dumps(recommendations))
             except Exception as e:
                 logger.warning(f"Failed to cache result: {e}")
 
@@ -210,6 +235,3 @@ def recommend(user_id: int, k: int = 10):
     except Exception as e:
         logger.error(f"Error during recommendation for user {user_id}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        cursor.close()
-        conn.close()

@@ -16,7 +16,7 @@ CREATE TYPE INTERACTION AS ENUM (
 );
 
 CREATE TABLE IF NOT EXISTS Users (
-    user_id INTEGER PRIMARY KEY NOT NULL,
+    user_id VARCHAR(255) PRIMARY KEY NOT NULL,
     age INTEGER,
     gender GENDER,
     region VARCHAR(30),
@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS Tags (
 
 
 CREATE TABLE IF NOT EXISTS Items (
-    item_id SERIAL PRIMARY KEY,
+    item_id VARCHAR(255) PRIMARY KEY NOT NULL,
     category VARCHAR(30) NOT NULL,
     title VARCHAR(255) NOT NULL,
     publish_date TIMESTAMP DEFAULT NOW(),
@@ -49,15 +49,15 @@ CREATE TABLE IF NOT EXISTS Items (
 );
 
 CREATE TABLE IF NOT EXISTS ItemTags (
-    item_id INTEGER REFERENCES Items(item_id) ON DELETE CASCADE,
+    item_id VARCHAR(255) REFERENCES Items(item_id) ON DELETE CASCADE,
     tag_id INTEGER REFERENCES Tags(tag_id) ON DELETE CASCADE,
     PRIMARY KEY (item_id, tag_id)
 );
 
 CREATE TABLE IF NOT EXISTS Interactions (
     interaction_id SERIAL PRIMARY KEY,
-    user_id INTEGER REFERENCES Users(user_id) ON DELETE CASCADE,
-    item_id INTEGER REFERENCES Items(item_id) ON DELETE CASCADE,
+    user_id VARCHAR(255) REFERENCES Users(user_id) ON DELETE CASCADE,
+    item_id VARCHAR(255) REFERENCES Items(item_id) ON DELETE CASCADE,
     interaction_type INTERACTION,
     action_time TIMESTAMP DEFAULT NOW(),
     duration INTERVAL,
@@ -65,14 +65,14 @@ CREATE TABLE IF NOT EXISTS Interactions (
     interaction_embedding vector(384)
 );
 
-CREATE INDEX idx_users_embedding_ivfflat ON Users USING ivfflat (user_embedding vector_l2_ops) WITH (lists = 100);
-CREATE INDEX idx_items_embedding_ivfflat ON Items USING ivfflat (item_embedding vector_l2_ops) WITH (lists = 100);
-CREATE INDEX idx_interaction_embedding_ivfflat ON Interactions USING ivfflat (interaction_embedding vector_l2_ops) WITH (lists = 100);
-CREATE INDEX idx_tags_embedding_ivfflat ON Tags USING ivfflat (tag_embedding vector_l2_ops) WITH (lists = 100);
-CREATE INDEX idx_item_tags_embedding_ivfflat ON Items USING ivfflat (item_tags_embedding vector_l2_ops) WITH (lists = 100);
+CREATE INDEX idx_users_embedding_hnsw ON Users USING hnsw (user_embedding vector_l2_ops) WITH (m = 16, ef_construction = 64);
+CREATE INDEX idx_items_embedding_hnsw ON Items USING hnsw (item_embedding vector_l2_ops) WITH (m = 16, ef_construction = 64);
+CREATE INDEX idx_interaction_embedding_hnsw ON Interactions USING hnsw (interaction_embedding vector_l2_ops) WITH (m = 16, ef_construction = 64);
+CREATE INDEX idx_tags_embedding_hnsw ON Tags USING hnsw (tag_embedding vector_l2_ops) WITH (m = 16, ef_construction = 64);
+CREATE INDEX idx_item_tags_embedding_hnsw ON Items USING hnsw (item_tags_embedding vector_l2_ops) WITH (m = 16, ef_construction = 64);
+CREATE INDEX idx_items_retrieval_hnsw ON Items USING hnsw (item_retrieval_embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
+
 CREATE INDEX idx_interactions_action_time ON Interactions(action_time DESC); 
 CREATE INDEX idx_interactions_users_items ON Interactions(user_id, item_id);
 CREATE INDEX idx_tag_name ON Tags(tag_name);
 
--- ANALYZE Users; for ivfflat to analyse embeddings
--- ANALYZE Items; for ivfflat to analyse embeddings
