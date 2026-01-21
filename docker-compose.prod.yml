@@ -6,13 +6,13 @@ services:
       - POSTGRES_USER=${POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
       - POSTGRES_DB=${POSTGRES_DB}
-    # ports: - "5432:5432" # Redundant with network_mode: host
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql
       - ./db/seed.sql:/docker-entrypoint-initdb.d/seed.sql
       - db_data_prod:/var/lib/postgresql/data/
     restart: always
-    network_mode: host
+    networks:
+      - recsys-net
 
   api:
     image: newsletter_app:prod
@@ -20,26 +20,29 @@ services:
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
     volumes:
       - ./saved_models:/app/saved_models
-    # ports: - "8000:8000"
+    ports:
+      - "8000:8000"
     environment:
       - POSTGRES_USER=${POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
       - POSTGRES_DB=${POSTGRES_DB}
-      - POSTGRES_HOST=localhost
+      - POSTGRES_HOST=db
       - POSTGRES_PORT=5432
-      - REDIS_HOST=localhost
+      - REDIS_HOST=cache
       - REDIS_PORT=6379
     depends_on:
       - db
       - cache
     restart: always
-    network_mode: host
+    networks:
+      - recsys-net
 
   cache:
     image: redis:alpine
     container_name: newsletter_cache_prod
     restart: always
-    network_mode: host
+    networks:
+      - recsys-net
 
   worker:
     image: newsletter_app:prod
@@ -52,14 +55,19 @@ services:
       - POSTGRES_USER=${POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
       - POSTGRES_DB=${POSTGRES_DB}
-      - POSTGRES_HOST=localhost
+      - POSTGRES_HOST=db
       - POSTGRES_PORT=5432
-      - REDIS_HOST=localhost
+      - REDIS_HOST=cache
       - REDIS_PORT=6379
     depends_on:
       - db
       - cache
-    network_mode: host
+    networks:
+      - recsys-net
+
+networks:
+  recsys-net:
+    driver: bridge
 
 volumes:
   db_data_prod:
