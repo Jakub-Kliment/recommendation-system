@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from data_pipeline.db_connection import get_connection
+from data_pipeline.db_connection import get_db_cursor
 from data_pipeline.load_items import load_items
 
 load_dotenv()
@@ -30,9 +30,6 @@ def index_items():
         return
 
     print(f"Processing {len(items_df)} items...")
-    
-    conn = get_connection()
-    cursor = conn.cursor()
     
     batch_size = 384
     
@@ -75,18 +72,17 @@ def index_items():
 
         projected_np = projected_embeddings.numpy()
         
-        for j, item_id in enumerate(batch_ids):
-            emb_vector = projected_np[j].tolist()
-            cursor.execute(
-                "UPDATE Items SET item_retrieval_embedding = %s WHERE item_id = %s",
-                (str(emb_vector), item_id)
-            )
+        # Use pooled connection for updates
+        with get_db_cursor(commit=True) as cursor:
+            for j, item_id in enumerate(batch_ids):
+                emb_vector = projected_np[j].tolist()
+                cursor.execute(
+                    "UPDATE Items SET item_retrieval_embedding = %s WHERE item_id = %s",
+                    (str(emb_vector), item_id)
+                )
             
-        conn.commit()
         print(f"Indexed items {i} to {end}")
 
-    cursor.close()
-    conn.close()
     print("Indexing complete.")
 
 if __name__ == "__main__":

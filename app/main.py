@@ -24,7 +24,7 @@ logger = logging.getLogger("recsys_api")
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from data_pipeline.db_connection import get_connection
+from data_pipeline.db_connection import get_db_cursor
 from models.utils import USER_FEATURES, ITEM_FEATURES
 
 load_dotenv()
@@ -134,9 +134,7 @@ async def trigger_retraining(background_tasks: BackgroundTasks):
 # -----------------------------------------------------------------------------
 
 def _save_interaction(event: InteractionEvent):
-    conn = get_connection()
-    cursor = conn.cursor()
-    try:
+    with get_db_cursor(commit=True) as cursor:
         cursor.execute("""
             INSERT INTO Interactions (user_id, item_id, interaction_type, duration, event_data, action_time)
             VALUES (%s, %s, %s, make_interval(secs => %s), %s, NOW())
@@ -147,13 +145,6 @@ def _save_interaction(event: InteractionEvent):
             event.duration, 
             json.dumps(event.event_data) if event.event_data else None
         ))
-        conn.commit()
-    except Exception as e:
-        conn.rollback()
-        raise e
-    finally:
-        cursor.close()
-        conn.close()
 
 @app.post("/track")
 async def track(event: InteractionEvent):
@@ -170,9 +161,7 @@ async def track(event: InteractionEvent):
 # -----------------------------------------------------------------------------
 
 def _fetch_user_profile(user_id: str):
-    conn = get_connection()
-    cursor = conn.cursor()
-    try:
+    with get_db_cursor() as cursor:
         cursor.execute("""
             SELECT 
                 user_embedding, 
@@ -187,9 +176,6 @@ def _fetch_user_profile(user_id: str):
             WHERE user_id = %s
         """, (user_id,))
         return cursor.fetchone()
-    finally:
-        cursor.close()
-        conn.close()
 
 def _predict_user_embedding(inputs):
     global user_model
@@ -205,9 +191,7 @@ def _predict_user_embedding(inputs):
     return query_vector.numpy()[0].tolist()
 
 def _search_items(query_vector_list, k):
-    conn = get_connection()
-    cursor = conn.cursor()
-    try:
+    with get_db_cursor() as cursor:
         sql = """
         SELECT item_id, title, category, 1 - (item_retrieval_embedding <=> %s::vector) as similarity
         FROM Items
@@ -216,9 +200,6 @@ def _search_items(query_vector_list, k):
         """
         cursor.execute(sql, (str(query_vector_list), str(query_vector_list), k))
         return cursor.fetchall()
-    finally:
-        cursor.close()
-        conn.close()
 
 @app.get("/recommend/{user_id}", response_model=List[Recommendation])
 async def recommend(user_id: str, k: int = 10):

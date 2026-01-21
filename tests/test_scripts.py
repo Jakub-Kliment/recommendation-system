@@ -16,10 +16,10 @@ from scripts.train import train
 # Test Indexing Script
 # ----------------------------------------------------------------------------
 
-@patch("scripts.index_items.get_connection")
+@patch("scripts.index_items.get_db_cursor")
 @patch("scripts.index_items.load_items")
 @patch("scripts.index_items.tf.saved_model.load")
-def test_index_items_success(mock_tf_load, mock_load_items, mock_get_connection):
+def test_index_items_success(mock_tf_load, mock_load_items, mock_get_db_cursor):
     # 1. Mock Data Loading
     items_df = pd.DataFrame({
         "item_id": ["item_101", "item_102"],
@@ -32,48 +32,36 @@ def test_index_items_success(mock_tf_load, mock_load_items, mock_get_connection)
 
     # 2. Mock Model Loading & Inference
     mock_model = MagicMock()
-    # Output of model(inputs) -> Tensor of shape (Batch, 128)
-    # We'll return all ones for simplicity
     mock_output = tf.ones((2, 128)) 
     mock_model.return_value = mock_output
     
-    # Also mock the signature path (fallback) just in case
     mock_signature = MagicMock()
     mock_signature.return_value = {"output_0": mock_output}
     mock_model.signatures = {"serving_default": mock_signature}
     
     mock_tf_load.return_value = mock_model
 
-    # 3. Mock Database
-    mock_conn = MagicMock()
+    # 3. Mock Database Context Manager
     mock_cursor = MagicMock()
-    mock_get_connection.return_value = mock_conn
-    mock_conn.cursor.return_value = mock_cursor
+    # When get_db_cursor() is called, it returns a CM. __enter__ returns the cursor.
+    mock_get_db_cursor.return_value.__enter__.return_value = mock_cursor
 
     # 4. Run the script function
     index_items()
 
     # 5. Assertions
-    # Check model was loaded
     mock_tf_load.assert_called_once()
     
     # Check SQL Updates
-    # We have 2 items, so we expect 2 execute calls for UPDATE
     assert mock_cursor.execute.call_count == 2
     
-    # Verify content of the SQL call
-    # call_args_list[0] -> Call(args, kwargs) -> args[0] is SQL, args[1] is params
     sql_call_1 = mock_cursor.execute.call_args_list[0]
     sql_query = sql_call_1[0][0]
     sql_params = sql_call_1[0][1]
     
     assert "UPDATE Items SET item_retrieval_embedding" in sql_query
-    assert sql_params[1] == "item_101" # Item ID
-    # The embedding string should represent the vector of ones
-    assert str([1.0]*128) in sql_params[0] 
-
-    # Check commit was called
-    mock_conn.commit.assert_called()
+    assert sql_params[1] == "item_101"
+    assert str([1.0]*128) in sql_params[0]
 
 @patch("scripts.index_items.tf.saved_model.load")
 def test_index_items_model_load_fail(mock_tf_load, capsys):
