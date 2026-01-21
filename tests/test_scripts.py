@@ -6,15 +6,10 @@ from unittest.mock import MagicMock, patch
 import sys
 import os
 
-# Ensure project root is in path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from scripts.index_items import index_items
 from scripts.train import train
-
-# ----------------------------------------------------------------------------
-# Test Indexing Script
-# ----------------------------------------------------------------------------
 
 @patch("scripts.index_items.get_db_cursor")
 @patch("scripts.index_items.load_items")
@@ -43,7 +38,6 @@ def test_index_items_success(mock_tf_load, mock_load_items, mock_get_db_cursor):
 
     # 3. Mock Database Context Manager
     mock_cursor = MagicMock()
-    # When get_db_cursor() is called, it returns a CM. __enter__ returns the cursor.
     mock_get_db_cursor.return_value.__enter__.return_value = mock_cursor
 
     # 4. Run the script function
@@ -72,10 +66,6 @@ def test_index_items_model_load_fail(mock_tf_load, capsys):
     captured = capsys.readouterr()
     assert "Error loading model" in captured.out
 
-# ----------------------------------------------------------------------------
-# Test Training Script
-# ----------------------------------------------------------------------------
-
 @patch("scripts.train.tf.saved_model.save")
 @patch("scripts.train.RetrievalModel")
 @patch("scripts.train.load_items")
@@ -83,7 +73,6 @@ def test_index_items_model_load_fail(mock_tf_load, capsys):
 @patch("scripts.train.build_training_dataframe")
 def test_train_script_flow(mock_build_df, mock_build_ds, mock_load_items, mock_retrieval_model, mock_save):
     # 1. Mock Data Generation
-    # train_df for vocabulary extraction
     train_df = pd.DataFrame({
         "gender": ["male"], "region": ["US"], "pref_cat": ["Tech"], 
         "subscription": ["free"], "device": ["mobile"],
@@ -113,13 +102,10 @@ def test_train_script_flow(mock_build_df, mock_build_ds, mock_load_items, mock_r
     train()
 
     # 4. Assertions
-    # Data pipeline called
     mock_build_df.assert_called_once()
     mock_build_ds.assert_called_once()
-    
-    # Model compiled and fit
+
     mock_model_instance.compile.assert_called_once()
     mock_model_instance.fit.assert_called_once()
-    
-    # Model Saved (User and Item towers)
+
     assert mock_save.call_count == 2

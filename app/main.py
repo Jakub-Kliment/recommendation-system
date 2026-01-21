@@ -74,7 +74,6 @@ async def lifespan(app: FastAPI):
         logger.error(f"Error scanning for models: {e}")
 
     yield
-    # Clean up resources if needed
 
 app = FastAPI(title="Newsletter Recommender API", lifespan=lifespan)
 
@@ -105,10 +104,6 @@ async def log_requests(request: Request, call_next):
 def health_check():
     return {"status": "ok"}
 
-# -----------------------------------------------------------------------------
-# Retraining Trigger
-# -----------------------------------------------------------------------------
-
 def _run_training_job():
     logger.info("Starting manual training job...")
     try:
@@ -128,10 +123,6 @@ async def trigger_retraining(background_tasks: BackgroundTasks):
     background_tasks.add_task(_run_training_job)
     logger.info("Received manual retraining request. Job queued in background.")
     return {"status": "training_started"}
-
-# -----------------------------------------------------------------------------
-# Interaction Tracking
-# -----------------------------------------------------------------------------
 
 def _save_interaction(event: InteractionEvent):
     with get_db_cursor(commit=True) as cursor:
@@ -156,10 +147,6 @@ async def track(event: InteractionEvent):
         logger.error(f"Error saving interaction: {e}")
         raise HTTPException(status_code=500, detail="Failed to save interaction")
 
-# -----------------------------------------------------------------------------
-# Recommendation
-# -----------------------------------------------------------------------------
-
 def _fetch_user_profile(user_id: str):
     with get_db_cursor() as cursor:
         cursor.execute("""
@@ -182,24 +169,99 @@ def _predict_user_embedding(inputs):
     try:
         query_vector = user_model(inputs)
     except Exception:
-        # Fallback to signature
         concrete_func = user_model.signatures["serving_default"]
-        # Pass as kwargs
         out_dict = concrete_func(**inputs)
         query_vector = out_dict[list(out_dict.keys())[0]]
     
     return query_vector.numpy()[0].tolist()
 
-def _search_items(query_vector_list, k):
+def _search_items(query_vector_list, limit, user_id):
     with get_db_cursor() as cursor:
         sql = """
         SELECT item_id, title, category, 1 - (item_retrieval_embedding <=> %s::vector) as similarity
         FROM Items
+        WHERE item_id NOT IN (
+            SELECT item_id FROM Interactions WHERE user_id = %s
+        )
         ORDER BY item_retrieval_embedding <=> %s::vector
         LIMIT %s
         """
-        cursor.execute(sql, (str(query_vector_list), str(query_vector_list), k))
+        cursor.execute(sql, (str(query_vector_list), user_id, str(query_vector_list), limit))
         return cursor.fetchall()
+
+def _get_trending_items(limit):
+    """Fallback for cold-start users: Most popular items in last 7 days."""
+    with get_db_cursor() as cursor:
+        sql = """
+        SELECT i.item_id, i.title, i.category, COUNT(int.interaction_id) as popularity
+        FROM Items i
+        JOIN Interactions int ON i.item_id = int.item_id
+        WHERE int.action_time > NOW() - INTERVAL '7 days'
+        GROUP BY i.item_id, i.title, i.category
+        ORDER BY popularity DESC
+        LIMIT %s
+        """
+        cursor.execute(sql, (limit,))
+        rows = cursor.fetchall()
+        
+        # Format as standard candidates
+        results = []
+        for row in rows:
+            results.append({
+                "item_id": row[0],
+                "title": row[1],
+                "category": row[2],
+                "score": float(row[3])
+            })
+        return results
+
+def _diversify_recommendations(candidates, k):
+    """
+    Applies a category diversity filter.
+    Goal: Prevent any single category from dominating the list.
+    Strategy: Bounded Greedy Selection.
+    """
+    if not candidates:
+        return []
+
+    category_cap = max(2, int(k * 0.3))
+    
+    selected_items = []
+    category_counts = {}
+    skipped_items = [] 
+
+    cleaned_candidates = []
+    for item in candidates:
+        if isinstance(item, tuple):
+             cleaned_candidates.append({
+                "item_id": item[0],
+                "title": item[1],
+                "category": item[2],
+                "score": float(item[3])
+            })
+        else:
+            cleaned_candidates.append(item)
+
+    for item in cleaned_candidates:
+        cat = item["category"]
+        
+        if len(selected_items) >= k:
+            break
+            
+        current_count = category_counts.get(cat, 0)
+        
+        if current_count < category_cap:
+            selected_items.append(item)
+            category_counts[cat] = current_count + 1
+        else:
+            skipped_items.append(item)
+            
+    # Backfill if we didn't reach K
+    if len(selected_items) < k:
+        remaining_slots = k - len(selected_items)
+        selected_items.extend(skipped_items[:remaining_slots])
+        
+    return selected_items
 
 @app.get("/recommend/{user_id}", response_model=List[Recommendation])
 async def recommend(user_id: str, k: int = 10):
@@ -219,57 +281,52 @@ async def recommend(user_id: str, k: int = 10):
             logger.warning(f"Redis error: {e}")
 
     try:
-        # 1. Fetch User Profile
-        result = await asyncio.to_thread(_fetch_user_profile, user_id)
-        
-        if not result:
-            logger.warning(f"User not found: {user_id}")
-            raise HTTPException(status_code=404, detail="User not found")
-        
-        # Unpack result
-        user_emb_str, age, gender, region, visits, pref_cat, subscription, device = result
-        
-        # Parse embedding
-        user_emb = np.fromstring(user_emb_str[1:-1], sep=",")
-        
-        # Prepare inputs
-        inputs = {
-            "user_embedding": tf.convert_to_tensor([user_emb], dtype=tf.float32),
-            "age": tf.convert_to_tensor([age], dtype=tf.int64),
-            "gender": tf.convert_to_tensor([gender], dtype=tf.string),
-            "region": tf.convert_to_tensor([region], dtype=tf.string),
-            "visits": tf.convert_to_tensor([visits], dtype=tf.int64),
-            "pref_cat": tf.convert_to_tensor([pref_cat], dtype=tf.string),
-            "subscription": tf.convert_to_tensor([subscription], dtype=tf.string),
-            "device": tf.convert_to_tensor([device], dtype=tf.string),
-        }
-        
-        # Populate dummy values
-        for features_dict in [USER_FEATURES, ITEM_FEATURES]:
-            for key in features_dict:
-                if key in inputs:
-                    continue
-                if key == "item_embedding":
-                     inputs[key] = tf.zeros((1, 384), dtype=tf.float32)
-                elif features_dict[key] == tf.string:
-                    inputs[key] = tf.constant([""], dtype=tf.string)
-                else:
-                    inputs[key] = tf.constant([0], dtype=tf.int64)
-
-        # 2. Predict
-        query_vector_list = await asyncio.to_thread(_predict_user_embedding, inputs)
-        
-        # 3. Search Items
-        rows = await asyncio.to_thread(_search_items, query_vector_list, k)
-        
         recommendations = []
-        for row in rows:
-            recommendations.append({
-                "item_id": row[0],
-                "title": row[1],
-                "category": row[2],
-                "score": float(row[3])
-            })
+        
+        # 1. Fetch User Profile
+        user_profile = await asyncio.to_thread(_fetch_user_profile, user_id)
+        
+        if not user_profile:
+            logger.info(f"Cold-Start User {user_id}: Falling back to Trending items.")
+            # Fallback: Get Trending Items
+            trending_candidates = await asyncio.to_thread(_get_trending_items, k * 2)
+            recommendations = _diversify_recommendations(trending_candidates, k)
+            
+        else:
+            user_emb_str, age, gender, region, visits, pref_cat, subscription, device = user_profile
+            user_emb = np.fromstring(user_emb_str[1:-1], sep=",")
+            
+            inputs = {
+                "user_embedding": tf.convert_to_tensor([user_emb], dtype=tf.float32),
+                "age": tf.convert_to_tensor([age], dtype=tf.int64),
+                "gender": tf.convert_to_tensor([gender], dtype=tf.string),
+                "region": tf.convert_to_tensor([region], dtype=tf.string),
+                "visits": tf.convert_to_tensor([visits], dtype=tf.int64),
+                "pref_cat": tf.convert_to_tensor([pref_cat], dtype=tf.string),
+                "subscription": tf.convert_to_tensor([subscription], dtype=tf.string),
+                "device": tf.convert_to_tensor([device], dtype=tf.string),
+            }
+            
+            for features_dict in [USER_FEATURES, ITEM_FEATURES]:
+                for key in features_dict:
+                    if key in inputs:
+                        continue
+                    if key == "item_embedding":
+                         inputs[key] = tf.zeros((1, 384), dtype=tf.float32)
+                    elif features_dict[key] == tf.string:
+                        inputs[key] = tf.constant([""], dtype=tf.string)
+                    else:
+                        inputs[key] = tf.constant([0], dtype=tf.int64)
+
+            # 2. Predict
+            query_vector_list = await asyncio.to_thread(_predict_user_embedding, inputs)
+            
+            # 3. Search Items
+            candidate_limit = k * 4
+            rows = await asyncio.to_thread(_search_items, query_vector_list, candidate_limit, user_id)
+            
+            # 4. Re-Rank (Diversity Phase)
+            recommendations = _diversify_recommendations(rows, k)
         
         # Save to Cache
         if redis_client:

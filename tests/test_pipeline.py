@@ -6,7 +6,6 @@ from unittest.mock import patch
 import sys
 import os
 
-# Ensure project root is in path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from data_pipeline.build_dataset import build_training_dataframe, build_tf_dataset
@@ -51,21 +50,15 @@ def test_build_training_dataframe(mock_load_users, mock_load_items, mock_load_in
     
     df = build_training_dataframe()
     
-    # Check merge size: 3 interactions, all valid IDs
     assert len(df) == 3
-    
-    # Check columns exist
     assert "user_embedding" in df.columns
     assert "item_embedding" in df.columns
     assert "age" in df.columns
     assert "category" in df.columns
     
-    # Check datetime conversion to int (timestamp)
-    # The code divides by 10**9, so it should be roughly unix timestamp
     assert pd.api.types.is_integer_dtype(df["created_at"])
     assert pd.api.types.is_integer_dtype(df["action_time"])
     
-    # Check duration conversion
     assert pd.api.types.is_integer_dtype(df["duration"])
     assert df["duration"].iloc[0] == 10
 
@@ -81,22 +74,16 @@ def test_build_tf_dataset(mock_load_users, mock_load_items, mock_load_interactio
     batch_size = 2
     ds = build_tf_dataset(batch_size=batch_size, shuffle=False)
     
-    # Check if it is a dataset
     assert isinstance(ds, tf.data.Dataset)
-    
-    # Take one batch
+
     batch = next(iter(ds))
     features, label = batch
     
-    # Check batch size
-    # 3 items total, batch size 2 -> first batch has 2
     assert label.shape[0] == 2
     
-    # Check feature keys
     assert "user_embedding" in features
     assert "item_embedding" in features
     assert "age" in features
     
-    # Check shapes
     assert features["user_embedding"].shape == (2, 384)
     assert features["item_embedding"].shape == (2, 384)

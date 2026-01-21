@@ -29,29 +29,22 @@ def train():
         vocabularies[feature] = train_df[feature].unique().tolist()
         print(f"Feature '{feature}' vocabulary size: {len(vocabularies[feature])}")
 
-    # Initialize User Model with vocabularies
     print("Initializing User Model...")
     user_model = UserModel(vocabularies=vocabularies)
     
-    # Adapt Normalization layers
     print("Adapting numerical features...")
     user_model.adapt_numerical_features(train_df)
     
-    # Initialize Item Model with vocabularies
     print("Initializing Item Model...")
     item_model = ItemModel(vocabularies=vocabularies)
 
-    # Build TF Dataset
     train_ds = build_tf_dataset(batch_size=128)
 
     print("Preparing candidates...")
     items_df = load_items()
     
-    # Convert dataframe to dictionary of numpy arrays for TF
     items_dict = dict(items_df)
-    
-    # Filter to only relevant columns to avoid None/unsupported types
-    # item_tags_embedding is often None and causes issues
+
     valid_item_cols = {"item_id", "category", "lang", "item_embedding", "title"}
     items_dict = {k: v for k, v in items_dict.items() if k in valid_item_cols}
 

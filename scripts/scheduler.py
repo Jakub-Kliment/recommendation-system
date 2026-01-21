@@ -48,10 +48,7 @@ def run_indexing():
 if __name__ == "__main__":
     scheduler = BlockingScheduler()
     
-    # Schedule Training for 2:00 AM daily
     scheduler.add_job(run_training, 'cron', hour=2, minute=0)
-    
-    # Schedule Indexing for 2:30 AM daily
     scheduler.add_job(run_indexing, 'cron', hour=2, minute=30)
     
     logger.info("Scheduler started. Jobs scheduled: Training (02:00), Indexing (02:30).")

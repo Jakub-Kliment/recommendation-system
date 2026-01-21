@@ -19,7 +19,6 @@ class UserModel(tf.keras.Model):
         self.string_lookups = {}
         self.embeddings = {}
         
-        # Define embedding dimensions for each category
         # Simple heuristic: min(50, vocab_size // 2)
         categorical_features = ["gender", "region", "pref_cat", "subscription", "device"]
         
@@ -30,13 +29,13 @@ class UserModel(tf.keras.Model):
             )
             self.embeddings[feature] = tf.keras.layers.Embedding(
                 input_dim=len(vocab) + 1, # +1 for OOV
-                output_dim=16 # Fixed dim for simplicity
+                output_dim=16
             )
 
         # 3. Dense Tower
         self.dense_tower = tf.keras.Sequential([
             tf.keras.layers.Dense(256, activation="relu"),
-            tf.keras.layers.Dense(128) # Final projection to shared space
+            tf.keras.layers.Dense(128)
         ])
 
     def adapt_numerical_features(self, df):
@@ -52,16 +51,14 @@ class UserModel(tf.keras.Model):
         # B. Process Categorical
         cat_embeddings = []
         for feature, lookup in self.string_lookups.items():
-            # Lookup -> Index -> Embedding
             idx = lookup(inputs[feature])
             emb = self.embeddings[feature](idx)
             cat_embeddings.append(emb)
             
-        # C. Raw History Embedding (already float32 vector)
+        # C. Raw History Embedding
         raw_embedding = inputs["user_embedding"]
         
         # D. Concatenate All
-        # [Batch, 1] + [Batch, 1] + [Batch, 16]... + [Batch, 384]
         concat_inputs = tf.concat([age_feat, visits_feat] + cat_embeddings + [raw_embedding], axis=1)
         
         # E. Dense Tower

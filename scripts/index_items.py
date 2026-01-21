@@ -65,9 +65,7 @@ def index_items():
             projected_embeddings = item_model(inputs)
         except Exception:
             concrete_func = item_model.signatures["serving_default"]
-            # The serving signature expects specific arguments.
             result = concrete_func(**inputs)
-            # Extract the first output (usually the prediction)
             projected_embeddings = result[list(result.keys())[0]]
 
         projected_np = projected_embeddings.numpy()

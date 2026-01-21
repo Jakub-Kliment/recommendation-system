@@ -1,8 +1,5 @@
 import tensorflow as tf
 
-# ------------------------------------------
-# Users
-# ------------------------------------------
 USER_FEATURES = {
     "user_id": tf.string,
     "age": tf.int64,
@@ -17,14 +14,10 @@ USER_FEATURES = {
     "user_embedding": tf.float32,  # vector(384)
 }
 
-# shapes for users
 USER_SHAPES = {
     "user_embedding": (384,),
 }
 
-# ------------------------------------------
-# Items
-# ------------------------------------------
 ITEM_FEATURES = {
     "item_id": tf.string,
     "category": tf.string,
@@ -39,9 +32,6 @@ ITEM_SHAPES = {
     "item_embedding": (384,),
 }
 
-# ------------------------------------------
-# Interactions
-# ------------------------------------------
 INTERACTION_FEATURES = {
     "interaction_id": tf.int64,
     "user_id": tf.string,

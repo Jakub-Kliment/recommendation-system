@@ -22,7 +22,7 @@ class ItemModel(tf.keras.Model):
             )
             self.embeddings[feature] = tf.keras.layers.Embedding(
                 input_dim=len(vocab) + 1,
-                output_dim=16 # Fixed dim
+                output_dim=16
             )
 
         self.dense_tower = tf.keras.Sequential([

@@ -5,7 +5,6 @@ import sys
 import os
 import numpy as np
 
-# Ensure app is in path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from app.main import app
@@ -33,7 +32,6 @@ def test_recommend_success(mock_get_db_cursor):
     ]
     
     # Mock Recommendations Fetch Result
-    # item_id, title, category, similarity
     mock_cursor.fetchall.return_value = [
         ("item_101", "Test Item 1", "Tech", 0.95),
         ("item_102", "Test Item 2", "AI", 0.90)
@@ -45,7 +43,6 @@ def test_recommend_success(mock_get_db_cursor):
     mock_output_tensor.numpy.return_value = np.zeros((1, 128), dtype=np.float32)
     mock_model.return_value = mock_output_tensor
 
-    # Patch the global user_model
     with patch("app.main.user_model", mock_model):
         response = client.get("/recommend/user_123")
         
@@ -57,19 +54,37 @@ def test_recommend_success(mock_get_db_cursor):
     assert data[1]["title"] == "Test Item 2"
 
 @patch("app.main.get_db_cursor")
-def test_recommend_user_not_found(mock_get_db_cursor):
+def test_recommend_cold_start_fallback(mock_get_db_cursor):
     mock_cursor = MagicMock()
     mock_get_db_cursor.return_value.__enter__.return_value = mock_cursor
     
-    # Return None for user fetch
     mock_cursor.fetchone.return_value = None
     
-    # We need user_model to be not None
-    with patch("app.main.user_model", MagicMock()):
-        response = client.get("/recommend/non_existent_user")
+    # Mock Trending Items Result
+    mock_cursor.fetchall.return_value = [
+        ("item_999", "Trending Item", "Viral", 500)
+    ]
     
-    assert response.status_code == 404
-    assert response.json()["detail"] == "User not found"
+    # We need user_model to be not None to pass the first check
+    with patch("app.main.user_model", MagicMock()):
+        response = client.get("/recommend/new_user")
+    
+    assert response.status_code == 200
+    data = response.json()
+    
+    # Assert we got the trending item
+    assert len(data) == 1
+    assert data[0]["item_id"] == "item_999"
+    assert data[0]["title"] == "Trending Item"
+    
+    # Verify the Trending SQL query was executed
+    assert mock_cursor.execute.call_count >= 2
+    
+    last_sql_call = mock_cursor.execute.call_args_list[-1]
+    sql_query = last_sql_call[0][0]
+    
+    assert "COUNT(int.interaction_id)" in sql_query
+    assert "ORDER BY popularity DESC" in sql_query
 
 def test_recommend_model_not_loaded():
     # Ensure user_model is None
@@ -88,7 +103,6 @@ def test_recommend_cache_hit(mock_redis):
     import json
     mock_redis.get.return_value = json.dumps(cached_recs)
     
-    # Ensure user_model is not None to pass the first check
     with patch("app.main.user_model", MagicMock()):
         response = client.get("/recommend/user_123")
         
@@ -165,11 +179,7 @@ def test_track_interaction(mock_get_db_cursor):
     assert params[0] == "user_123"
     assert params[1] == "item_456"
     assert params[2] == "click"
-    # duration
     assert params[3] == 30
-    # event_data json
     assert '"source": "web"' in params[4]
     
-    # The original search string included mock_conn.commit.assert_called_once() here, but the file content does not have it for this test.
-    # This line is removed from the corrected search string to match the file content.
     

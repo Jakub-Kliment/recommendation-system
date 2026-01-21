@@ -54,7 +54,6 @@ def seed_data(db_connection):
           test_item_id_2, str(dummy_item_emb), str(noise_emb)))
     
     # 3. Insert Interaction
-    # We need an interaction to test load_interactions
     cursor.execute("""
         INSERT INTO Interactions (user_id, item_id, interaction_type, duration, interaction_embedding)
         VALUES (%s, %s, 'click', INTERVAL '10 seconds', %s)
