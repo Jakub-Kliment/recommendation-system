@@ -28,22 +28,26 @@ def test_full_system_lifecycle():
     with get_db_cursor(commit=True) as cursor:
         cursor.execute("TRUNCATE TABLE Interactions, Items, Users CASCADE")
         
-        cursor.execute("""
-            INSERT INTO Users (user_id, age, gender, region, visits, pref_cat, subscription, device)
-            VALUES ('e2e_user', 30, 'female', 'US', 50, 'Science', 'premium', 'pc')
-        """)
+        dummy_384 = [0.1] * 384
+        dummy_128 = [0.1] * 128
         
         cursor.execute("""
-            INSERT INTO Items (item_id, title, category, lang, publish_date, item_retrieval_embedding)
+            INSERT INTO Users (user_id, age, gender, region, visits, pref_cat, subscription, device, user_embedding)
+            VALUES ('e2e_user', 30, 'female', 'US', 50, 'Science', 'premium', 'pc', %s)
+        """, (str(dummy_384),))
+        
+        cursor.execute("""
+            INSERT INTO Items (item_id, title, category, lang, publish_date, item_retrieval_embedding, item_embedding)
             VALUES 
-            ('item_sci', 'Science Daily', 'Science', 'en', NOW(), array_fill(0.1, ARRAY[128])::vector),
-            ('item_art', 'Art Weekly', 'Art', 'en', NOW() - INTERVAL '100 days', array_fill(-0.1, ARRAY[128])::vector)
-        """)
+            ('item_sci', 'Science Daily', 'Science', 'en', NOW(), %s::vector, %s),
+            ('item_art', 'Art Weekly', 'Art', 'en', NOW() - INTERVAL '100 days', %s::vector, %s)
+        """, (str(dummy_128), str(dummy_384), str(dummy_128), str(dummy_384)))
         
         cursor.execute("""
-            INSERT INTO Items (item_id, title, category, lang, publish_date, item_retrieval_embedding)
-            VALUES ('item_read', 'Already Read', 'Science', 'en', NOW(), array_fill(0.1, ARRAY[128])::vector)
-        """)
+            INSERT INTO Items (item_id, title, category, lang, publish_date, item_retrieval_embedding, item_embedding)
+            VALUES ('item_read', 'Already Read', 'Science', 'en', NOW(), %s::vector, %s)
+        """, (str(dummy_128), str(dummy_384)))
+        
         cursor.execute("""
             INSERT INTO Interactions (user_id, item_id, interaction_type, action_time)
             VALUES ('e2e_user', 'item_read', 'click', NOW())

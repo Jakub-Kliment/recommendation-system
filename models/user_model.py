@@ -6,6 +6,7 @@ class UserModel(tf.keras.Model):
     1. Numerical features (Age, Visits)
     2. Categorical features (Gender, Region, etc.)
     3. Pre-computed content embedding (History vector)
+    4. Advanced Architecture: ResNet-like Dense Tower
     """
 
     def __init__(self, vocabularies):
@@ -19,7 +20,6 @@ class UserModel(tf.keras.Model):
         self.string_lookups = {}
         self.embeddings = {}
         
-        # Simple heuristic: min(50, vocab_size // 2)
         categorical_features = ["gender", "region", "pref_cat", "subscription", "device"]
         
         for feature in categorical_features:
@@ -29,14 +29,22 @@ class UserModel(tf.keras.Model):
             )
             self.embeddings[feature] = tf.keras.layers.Embedding(
                 input_dim=len(vocab) + 1, # +1 for OOV
-                output_dim=16
+                output_dim=32 # Increased dimension
             )
 
-        # 3. Dense Tower
-        self.dense_tower = tf.keras.Sequential([
-            tf.keras.layers.Dense(256, activation="relu"),
-            tf.keras.layers.Dense(128)
-        ])
+        # 3. Dense Tower (ResNet-like)
+        self.projection = tf.keras.layers.Dense(256, activation="relu")
+        
+        self.res_blocks = []
+        for _ in range(2): 
+            self.res_blocks.append(tf.keras.Sequential([
+                tf.keras.layers.Dense(256, activation="relu"),
+                tf.keras.layers.BatchNormalization(),
+                tf.keras.layers.Dropout(0.1),
+                tf.keras.layers.Dense(256) 
+            ]))
+
+        self.final_layer = tf.keras.layers.Dense(128)
 
     def adapt_numerical_features(self, df):
         """Helper to adapt normalization layers on training data"""
@@ -61,5 +69,11 @@ class UserModel(tf.keras.Model):
         # D. Concatenate All
         concat_inputs = tf.concat([age_feat, visits_feat] + cat_embeddings + [raw_embedding], axis=1)
         
-        # E. Dense Tower
-        return self.dense_tower(concat_inputs)
+        # E. Dense Tower with Residuals
+        x = self.projection(concat_inputs)
+        
+        for block in self.res_blocks:
+            x = x + block(x)
+            x = tf.nn.relu(x)
+            
+        return self.final_layer(x)

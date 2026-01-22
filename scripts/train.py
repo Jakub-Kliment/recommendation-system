@@ -37,15 +37,22 @@ def train():
     
     print("Initializing Item Model...")
     item_model = ItemModel(vocabularies=vocabularies)
+    
+    print("Adapting item numerical features...")
+    item_model.adapt_numerical_features(train_df)
 
     train_ds = build_tf_dataset(batch_size=128)
 
     print("Preparing candidates...")
     items_df = load_items()
     
+    # Convert publish_date to timestamp (seconds) for candidates
+    if "publish_date" in items_df.columns:
+         items_df["publish_date"] = items_df["publish_date"].astype("int64") // 10**9
+    
     items_dict = dict(items_df)
 
-    valid_item_cols = {"item_id", "category", "lang", "item_embedding", "title"}
+    valid_item_cols = {"item_id", "category", "lang", "item_embedding", "title", "publish_date"}
     items_dict = {k: v for k, v in items_dict.items() if k in valid_item_cols}
 
     if "item_embedding" in items_dict:

@@ -5,9 +5,14 @@ services:
     volumes:
       - .:/app
     environment:
-      - POSTGRES_HOST=localhost
+      - POSTGRES_HOST=db
       - POSTGRES_USER=jakub
       - POSTGRES_PASSWORD=dbmodel
       - POSTGRES_DB=recommendation
+      - REDIS_HOST=cache
+    depends_on:
+      - db
+      - cache
     command: pytest -v
-    network_mode: host
+    networks:
+      - recsys-net

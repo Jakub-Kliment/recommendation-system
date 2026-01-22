@@ -4,7 +4,9 @@ class ItemModel(tf.keras.Model):
     """
     Rich Item Tower that learns from:
     1. Categorical features (Category, Language)
-    2. Pre-computed content embedding (Title/Description vector)
+    2. Numerical features (Publish Date - Temporal)
+    3. Pre-computed content embedding (Title/Description vector)
+    4. Advanced Architecture: ResNet-like Dense Tower
     """
 
     def __init__(self, vocabularies):
@@ -13,8 +15,8 @@ class ItemModel(tf.keras.Model):
         self.string_lookups = {}
         self.embeddings = {}
         
+        # 1. Categorical
         categorical_features = ["category", "lang"]
-        
         for feature in categorical_features:
             vocab = vocabularies[feature]
             self.string_lookups[feature] = tf.keras.layers.StringLookup(
@@ -22,23 +24,59 @@ class ItemModel(tf.keras.Model):
             )
             self.embeddings[feature] = tf.keras.layers.Embedding(
                 input_dim=len(vocab) + 1,
-                output_dim=16
+                output_dim=32 # Increased dimension
             )
 
-        self.dense_tower = tf.keras.Sequential([
-            tf.keras.layers.Dense(256, activation="relu"),
-            tf.keras.layers.Dense(128)
-        ])
+        # 2. Numerical (Temporal)
+        self.publish_date_normalization = tf.keras.layers.Normalization(axis=None)
+
+        # 3. Dense Tower (ResNet-like)
+        # Projection layer to get to hidden dimension
+        self.projection = tf.keras.layers.Dense(256, activation="relu")
+        
+        # Residual Blocks
+        self.res_blocks = []
+        for _ in range(2): # Depth of 2 blocks
+            self.res_blocks.append(tf.keras.Sequential([
+                tf.keras.layers.Dense(256, activation="relu"),
+                tf.keras.layers.BatchNormalization(),
+                tf.keras.layers.Dropout(0.1),
+                tf.keras.layers.Dense(256) # Linear output for addition
+            ]))
+
+        # Final compression
+        self.final_layer = tf.keras.layers.Dense(128)
+
+    def adapt_numerical_features(self, df):
+        """Helper to adapt normalization layers on training data"""
+        if "publish_date" in df:
+            self.publish_date_normalization.adapt(df["publish_date"].values)
 
     def call(self, inputs):
+        # A. Categorical
         cat_embeddings = []
         for feature, lookup in self.string_lookups.items():
             idx = lookup(inputs[feature])
             emb = self.embeddings[feature](idx)
             cat_embeddings.append(emb)
             
+        # B. Numerical (Temporal)
+        # Ensure input is 2D
+        pub_date = tf.cast(inputs["publish_date"], tf.float32)
+        pub_date_feat = tf.reshape(self.publish_date_normalization(pub_date), (-1, 1))
+            
+        # C. Raw Content Embedding
         raw_embedding = inputs["item_embedding"]
         
-        concat_inputs = tf.concat(cat_embeddings + [raw_embedding], axis=1)
+        # D. Concatenate
+        concat_inputs = tf.concat(cat_embeddings + [pub_date_feat, raw_embedding], axis=1)
         
-        return self.dense_tower(concat_inputs)
+        # E. Dense Tower with Residuals
+        x = self.projection(concat_inputs)
+        
+        for block in self.res_blocks:
+            # Skip connection
+            x = x + block(x)
+            x = tf.nn.relu(x) # Activation after addition
+            
+        return self.final_layer(x)

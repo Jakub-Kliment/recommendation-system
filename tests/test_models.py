@@ -40,13 +40,15 @@ def test_user_model_shape(mock_vocabularies):
 
 def test_item_model_shape(mock_vocabularies):
     model = ItemModel(mock_vocabularies)
-    
+
     inputs = {
         "item_embedding": tf.random.normal((2, 384)),
         "category": tf.constant(["Tech", "Health"], dtype=tf.string),
         "lang": tf.constant(["en", "fr"], dtype=tf.string),
+        "publish_date": tf.constant([1600000000, 1610000000], dtype=tf.int64)
     }
-    
+
     output = model(inputs)
     
+    # Output shape should be (batch_size, 128)
     assert output.shape == (2, 128)

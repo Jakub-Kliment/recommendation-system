@@ -21,7 +21,8 @@ def test_index_items_success(mock_tf_load, mock_load_items, mock_get_db_cursor):
         "item_embedding": [np.zeros(384), np.zeros(384)],
         "category": ["Tech", "Health"],
         "lang": ["en", "fr"],
-        "title": ["Title 1", "Title 2"]
+        "title": ["Title 1", "Title 2"],
+        "publish_date": [1600000000, 1610000000]
     })
     mock_load_items.return_value = items_df
 
@@ -90,7 +91,8 @@ def test_train_script_flow(mock_build_df, mock_build_ds, mock_load_items, mock_r
         "category": ["Tech"],
         "lang": ["en"],
         "item_embedding": [np.zeros(384)],
-        "title": ["Test"]
+        "title": ["Test"],
+        "publish_date": [1600000000]
     })
     mock_load_items.return_value = items_df
 

@@ -39,6 +39,9 @@ def index_items():
     langs = items_df["lang"].values
     titles = items_df["title"].values
     
+    # Convert publish_date to timestamp
+    publish_dates = (items_df["publish_date"].astype("int64") // 10**9).values
+
     for i in range(0, len(items_df), batch_size):
         end = min(i + batch_size, len(items_df))
         batch_ids = item_ids[i:end]
@@ -46,19 +49,22 @@ def index_items():
         batch_cats = categories[i:end]
         batch_langs = langs[i:end]
         batch_titles = titles[i:end]
+        batch_pub = publish_dates[i:end]
 
         input_id = tf.convert_to_tensor(batch_ids, dtype=tf.string)
         input_emb = tf.convert_to_tensor(batch_emb_raw, dtype=tf.float32)
         input_cat = tf.convert_to_tensor(batch_cats, dtype=tf.string)
         input_lang = tf.convert_to_tensor(batch_langs, dtype=tf.string)
         input_title = tf.convert_to_tensor(batch_titles, dtype=tf.string)
+        input_pub = tf.convert_to_tensor(batch_pub, dtype=tf.int64)
         
         inputs = {
             "item_id": input_id,
             "item_embedding": input_emb,
             "category": input_cat,
             "lang": input_lang,
-            "title": input_title
+            "title": input_title,
+            "publish_date": input_pub
         }
         
         try:
