@@ -12,3 +12,4 @@ httpx
 redis
 apscheduler
 prometheus-fastapi-instrumentator
+hypothesis

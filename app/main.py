@@ -6,6 +6,7 @@ import subprocess
 from contextlib import asynccontextmanager
 import os
 import sys
+import datetime
 import numpy as np
 import tensorflow as tf
 from fastapi import FastAPI, HTTPException, Request, BackgroundTasks
@@ -47,9 +48,8 @@ async def lifespan(app: FastAPI):
         logger.warning(f"Could not connect to Redis: {e}. Caching will be disabled.")
         redis_client = None
 
+    # Load Latest Model Version
     base_path = os.path.join(os.path.dirname(__file__), '../saved_models')
-    
-    # Find all subdirectories that look like timestamps
     try:
         if os.path.exists(base_path):
             subdirs = [d for d in os.listdir(base_path) if os.path.isdir(os.path.join(base_path, d))]
@@ -104,6 +104,10 @@ async def log_requests(request: Request, call_next):
 def health_check():
     return {"status": "ok"}
 
+# -----------------------------------------------------------------------------
+# Retraining Trigger
+# -----------------------------------------------------------------------------
+
 def _run_training_job():
     logger.info("Starting manual training job...")
     try:
@@ -123,6 +127,10 @@ async def trigger_retraining(background_tasks: BackgroundTasks):
     background_tasks.add_task(_run_training_job)
     logger.info("Received manual retraining request. Job queued in background.")
     return {"status": "training_started"}
+
+# -----------------------------------------------------------------------------
+# Interaction Tracking
+# -----------------------------------------------------------------------------
 
 def _save_interaction(event: InteractionEvent):
     with get_db_cursor(commit=True) as cursor:
@@ -147,6 +155,10 @@ async def track(event: InteractionEvent):
         logger.error(f"Error saving interaction: {e}")
         raise HTTPException(status_code=500, detail="Failed to save interaction")
 
+# -----------------------------------------------------------------------------
+# Recommendation Helpers
+# -----------------------------------------------------------------------------
+
 def _fetch_user_profile(user_id: str):
     with get_db_cursor() as cursor:
         cursor.execute("""
@@ -169,7 +181,9 @@ def _predict_user_embedding(inputs):
     try:
         query_vector = user_model(inputs)
     except Exception:
+        # Fallback to signature
         concrete_func = user_model.signatures["serving_default"]
+        # Pass as kwargs
         out_dict = concrete_func(**inputs)
         query_vector = out_dict[list(out_dict.keys())[0]]
     
@@ -178,7 +192,7 @@ def _predict_user_embedding(inputs):
 def _search_items(query_vector_list, limit, user_id):
     with get_db_cursor() as cursor:
         sql = """
-        SELECT item_id, title, category, 1 - (item_retrieval_embedding <=> %s::vector) as similarity
+        SELECT item_id, title, category, publish_date, 1 - (item_retrieval_embedding <=> %s::vector) as similarity
         FROM Items
         WHERE item_id NOT IN (
             SELECT item_id FROM Interactions WHERE user_id = %s
@@ -204,52 +218,79 @@ def _get_trending_items(limit):
         cursor.execute(sql, (limit,))
         rows = cursor.fetchall()
         
-        # Format as standard candidates
         results = []
         for row in rows:
             results.append({
                 "item_id": row[0],
                 "title": row[1],
                 "category": row[2],
-                "score": float(row[3])
+                "score": float(row[3]) 
             })
         return results
 
+def _apply_recency_boost(candidates):
+    """
+    Boost score of recent items.
+    Formula: score = score * (1 + boost_strength * decay)
+    Decay: 1.0 at 0 days, 0.5 at 7 days -> decay_rate approx 0.1
+    """
+    now = datetime.datetime.now()
+    
+    boosted_candidates = []
+    for row in candidates:
+        # row: (item_id, title, category, publish_date, similarity)
+        item_id, title, category, publish_date, similarity = row
+        
+        # Calculate age in days
+        if publish_date:
+            if isinstance(publish_date, str):
+                try:
+                    pub_dt = datetime.datetime.fromisoformat(publish_date)
+                except ValueError:
+                    pub_dt = now 
+            else:
+                pub_dt = publish_date
+                
+            age_days = (now - pub_dt).days
+            age_days = max(0, age_days)
+        else:
+            age_days = 30 
+            
+        # Decay function: e^(-0.1 * days)
+        decay = np.exp(-0.1 * age_days)
+        boost_factor = 0.2 
+        final_score = float(similarity) * (1 + boost_factor * decay)
+        
+        boosted_candidates.append({
+            "item_id": item_id,
+            "title": title,
+            "category": category,
+            "score": final_score
+        })
+        
+    boosted_candidates.sort(key=lambda x: x["score"], reverse=True)
+    return boosted_candidates
+
 def _diversify_recommendations(candidates, k):
     """
-    Applies a category diversity filter.
-    Goal: Prevent any single category from dominating the list.
-    Strategy: Bounded Greedy Selection.
+    Applies a category diversity filter using Bounded Greedy Selection.
     """
     if not candidates:
         return []
 
+    # Max items per category (e.g., 30% or at least 2)
     category_cap = max(2, int(k * 0.3))
     
     selected_items = []
     category_counts = {}
-    skipped_items = [] 
+    skipped_items = []
 
-    cleaned_candidates = []
     for item in candidates:
-        if isinstance(item, tuple):
-             cleaned_candidates.append({
-                "item_id": item[0],
-                "title": item[1],
-                "category": item[2],
-                "score": float(item[3])
-            })
-        else:
-            cleaned_candidates.append(item)
-
-    for item in cleaned_candidates:
         cat = item["category"]
-        
         if len(selected_items) >= k:
             break
             
         current_count = category_counts.get(cat, 0)
-        
         if current_count < category_cap:
             selected_items.append(item)
             category_counts[cat] = current_count + 1
@@ -262,6 +303,10 @@ def _diversify_recommendations(candidates, k):
         selected_items.extend(skipped_items[:remaining_slots])
         
     return selected_items
+
+# -----------------------------------------------------------------------------
+# Recommendation Endpoint
+# -----------------------------------------------------------------------------
 
 @app.get("/recommend/{user_id}", response_model=List[Recommendation])
 async def recommend(user_id: str, k: int = 10):
@@ -288,11 +333,11 @@ async def recommend(user_id: str, k: int = 10):
         
         if not user_profile:
             logger.info(f"Cold-Start User {user_id}: Falling back to Trending items.")
-            # Fallback: Get Trending Items
             trending_candidates = await asyncio.to_thread(_get_trending_items, k * 2)
             recommendations = _diversify_recommendations(trending_candidates, k)
             
         else:
+            # 2. Predict User Vector
             user_emb_str, age, gender, region, visits, pref_cat, subscription, device = user_profile
             user_emb = np.fromstring(user_emb_str[1:-1], sep=",")
             
@@ -307,6 +352,7 @@ async def recommend(user_id: str, k: int = 10):
                 "device": tf.convert_to_tensor([device], dtype=tf.string),
             }
             
+            # Satisfy model signature
             for features_dict in [USER_FEATURES, ITEM_FEATURES]:
                 for key in features_dict:
                     if key in inputs:
@@ -318,15 +364,17 @@ async def recommend(user_id: str, k: int = 10):
                     else:
                         inputs[key] = tf.constant([0], dtype=tf.int64)
 
-            # 2. Predict
             query_vector_list = await asyncio.to_thread(_predict_user_embedding, inputs)
             
-            # 3. Search Items
+            # 3. Retrieval Phase
             candidate_limit = k * 4
             rows = await asyncio.to_thread(_search_items, query_vector_list, candidate_limit, user_id)
             
-            # 4. Re-Rank (Diversity Phase)
-            recommendations = _diversify_recommendations(rows, k)
+            # 4. Scoring Phase (Recency Boost)
+            boosted_candidates = _apply_recency_boost(rows)
+            
+            # 5. Diversification Phase
+            recommendations = _diversify_recommendations(boosted_candidates, k)
         
         # Save to Cache
         if redis_client:

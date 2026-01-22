@@ -1,5 +1,6 @@
 import tensorflow as tf
 import numpy as np
+import pandas as pd
 
 from .load_users import load_users
 from .load_items import load_items
@@ -24,6 +25,8 @@ def build_training_dataframe():
             df[col] = df[col].astype("int64") // 10**9
 
     if "duration" in df.columns:
+        # Ensure duration is timedelta
+        df["duration"] = pd.to_timedelta(df["duration"])
         df["duration"] = df["duration"].dt.total_seconds().fillna(0).astype("int32")
 
     valid_cols = set(USER_FEATURES.keys()) | set(ITEM_FEATURES.keys()) | set(INTERACTION_FEATURES.keys())
