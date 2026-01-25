@@ -36,6 +36,18 @@ def build_training_dataframe():
     
     df = df[[c for c in df.columns if c in valid_cols]]
 
+    # Fill NaNs for categorical features to prevent StringLookup failure
+    str_cols = ["gender", "region", "pref_cat", "subscription", "device", "category", "lang", "title"]
+    for c in str_cols:
+        if c in df.columns:
+            df[c] = df[c].fillna("").astype(str)
+            
+    # Fill NaNs for numerical features
+    int_cols = ["age", "visits"]
+    for c in int_cols:
+         if c in df.columns:
+             df[c] = df[c].fillna(0)
+
     return df
 
 

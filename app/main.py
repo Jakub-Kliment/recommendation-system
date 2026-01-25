@@ -31,11 +31,12 @@ from models.utils import USER_FEATURES, ITEM_FEATURES
 load_dotenv()
 
 user_model = None
+ranking_model = None
 redis_client = None
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global user_model, redis_client
+    global user_model, ranking_model, redis_client
     
     # Initialize Redis
     try:
@@ -48,17 +49,19 @@ async def lifespan(app: FastAPI):
         logger.warning(f"Could not connect to Redis: {e}. Caching will be disabled.")
         redis_client = None
 
-    # Load Latest Model Version
+    # Load Latest Model Versions
     base_path = os.path.join(os.path.dirname(__file__), '../saved_models')
+    
+    # 1. Load User Tower
     try:
         if os.path.exists(base_path):
-            subdirs = [d for d in os.listdir(base_path) if os.path.isdir(os.path.join(base_path, d))]
+            subdirs = [d for d in os.listdir(base_path) if os.path.isdir(os.path.join(base_path, d)) and "ranker" not in d]
             subdirs.sort(reverse=True) 
         else:
             subdirs = []
             
         if not subdirs:
-             logger.warning("No saved models found in saved_models/")
+             logger.warning("No saved User Tower models found.")
         else:
             latest_version = subdirs[0]
             model_path = os.path.join(base_path, latest_version, 'user_tower')
@@ -68,10 +71,33 @@ async def lifespan(app: FastAPI):
                 user_model = await asyncio.to_thread(tf.saved_model.load, model_path)
                 logger.info("User tower model loaded successfully.")
             except Exception as e:
-                logger.error(f"Error loading model from {model_path}: {e}")
-                pass
+                logger.error(f"Error loading User Tower from {model_path}: {e}")
     except Exception as e:
-        logger.error(f"Error scanning for models: {e}")
+        logger.error(f"Error scanning for User Tower models: {e}")
+
+    # 2. Load Ranking Model
+    try:
+        if os.path.exists(base_path):
+            ranker_subdirs = [d for d in os.listdir(base_path) if os.path.isdir(os.path.join(base_path, d)) and "ranker" in d]
+            ranker_subdirs.sort(reverse=True)
+        else:
+            ranker_subdirs = []
+
+        if not ranker_subdirs:
+            logger.warning("No saved Ranking models found.")
+        else:
+            latest_ranker = ranker_subdirs[0]
+            ranker_path = os.path.join(base_path, latest_ranker)
+            logger.info(f"Loading Ranking model from version: {latest_ranker}")
+            
+            try:
+                ranking_model = await asyncio.to_thread(tf.saved_model.load, ranker_path)
+                logger.info("Ranking model loaded successfully.")
+            except Exception as e:
+                logger.error(f"Error loading Ranking model from {ranker_path}: {e}")
+
+    except Exception as e:
+         logger.error(f"Error scanning for Ranking models: {e}")
 
     yield
 
@@ -192,7 +218,7 @@ def _predict_user_embedding(inputs):
 def _search_items(query_vector_list, limit, user_id):
     with get_db_cursor() as cursor:
         sql = """
-        SELECT item_id, title, category, publish_date, 1 - (item_retrieval_embedding <=> %s::vector) as similarity
+        SELECT item_id, title, category, publish_date, lang, item_embedding, 1 - (item_retrieval_embedding <=> %s::vector) as similarity
         FROM Items
         WHERE item_id NOT IN (
             SELECT item_id FROM Interactions WHERE user_id = %s
@@ -228,6 +254,99 @@ def _get_trending_items(limit):
             })
         return results
 
+def _rank_candidates(user_profile, candidates):
+    """
+    Re-scores candidates using the L2 Ranking Model.
+    """
+    global ranking_model
+    if not ranking_model or not candidates:
+        return candidates
+
+    # Unpack User Profile
+    user_emb_str, age, gender, region, visits, pref_cat, subscription, device = user_profile
+    
+    # Handle Nulls
+    age = age if age is not None else 0
+    visits = visits if visits is not None else 0
+    gender = gender if gender is not None else ""
+    region = region if region is not None else ""
+    pref_cat = pref_cat if pref_cat is not None else ""
+    subscription = subscription if subscription is not None else ""
+    device = device if device is not None else ""
+    
+    user_emb = np.fromstring(user_emb_str[1:-1], sep=",")
+    
+    num_candidates = len(candidates)
+    
+    # Prepare User Features (Repeated for each candidate)
+    inputs = {
+        "user_embedding": tf.convert_to_tensor(np.tile(user_emb, (num_candidates, 1)), dtype=tf.float32),
+        "age": tf.convert_to_tensor(np.repeat(age, num_candidates), dtype=tf.int64),
+        "gender": tf.convert_to_tensor(np.repeat(gender, num_candidates), dtype=tf.string),
+        "region": tf.convert_to_tensor(np.repeat(region, num_candidates), dtype=tf.string),
+        "visits": tf.convert_to_tensor(np.repeat(visits, num_candidates), dtype=tf.int64),
+        "pref_cat": tf.convert_to_tensor(np.repeat(pref_cat, num_candidates), dtype=tf.string),
+        "subscription": tf.convert_to_tensor(np.repeat(subscription, num_candidates), dtype=tf.string),
+        "device": tf.convert_to_tensor(np.repeat(device, num_candidates), dtype=tf.string),
+    }
+
+    item_embeddings = []
+    categories = []
+    langs = []
+    publish_dates = []
+    
+    for row in candidates:
+        emb_str = row[5]
+        if isinstance(emb_str, str):
+             item_embeddings.append(np.fromstring(emb_str[1:-1], sep=","))
+        else:
+             item_embeddings.append(np.zeros(384))
+             
+        categories.append(row[2])
+        langs.append(row[4] if row[4] else "en")
+        
+        p_date = row[3]
+        if isinstance(p_date, datetime.datetime):
+            publish_dates.append(int(p_date.timestamp()))
+        else:
+            publish_dates.append(0)
+
+    inputs["item_embedding"] = tf.convert_to_tensor(np.stack(item_embeddings), dtype=tf.float32)
+    inputs["category"] = tf.convert_to_tensor(categories, dtype=tf.string)
+    inputs["lang"] = tf.convert_to_tensor(langs, dtype=tf.string)
+    inputs["publish_date"] = tf.convert_to_tensor(publish_dates, dtype=tf.int64)
+    
+    try:
+        logits = ranking_model(inputs)
+        scores = tf.nn.sigmoid(logits).numpy().flatten()
+        
+        ranked_candidates = []
+        for i, row in enumerate(candidates):
+            ranked_candidates.append({
+                "item_id": row[0],
+                "title": row[1],
+                "category": row[2],
+                "publish_date": row[3], 
+                "score": float(scores[i]),
+                "retrieval_score": float(row[6]) 
+            })
+            
+        ranked_candidates.sort(key=lambda x: x["score"], reverse=True)
+        return ranked_candidates
+
+    except Exception as e:
+        logger.error(f"Ranking failed: {e}")
+        fallback = []
+        for row in candidates:
+            fallback.append({
+                "item_id": row[0],
+                "title": row[1],
+                "category": row[2],
+                "publish_date": row[3],
+                "score": float(row[6])
+            })
+        return fallback
+
 def _apply_recency_boost(candidates):
     """
     Boost score of recent items.
@@ -237,11 +356,16 @@ def _apply_recency_boost(candidates):
     now = datetime.datetime.now()
     
     boosted_candidates = []
-    for row in candidates:
-        # row: (item_id, title, category, publish_date, similarity)
-        item_id, title, category, publish_date, similarity = row
+    for item in candidates:
+        if isinstance(item, dict):
+             item_id = item["item_id"]
+             title = item["title"]
+             category = item["category"]
+             publish_date = item.get("publish_date")
+             score = item["score"]
+        else:
+             item_id, title, category, publish_date, _, _, score = item
         
-        # Calculate age in days
         if publish_date:
             if isinstance(publish_date, str):
                 try:
@@ -256,10 +380,9 @@ def _apply_recency_boost(candidates):
         else:
             age_days = 30 
             
-        # Decay function: e^(-0.1 * days)
         decay = np.exp(-0.1 * age_days)
         boost_factor = 0.2 
-        final_score = float(similarity) * (1 + boost_factor * decay)
+        final_score = float(score) * (1 + boost_factor * decay)
         
         boosted_candidates.append({
             "item_id": item_id,
@@ -278,7 +401,6 @@ def _diversify_recommendations(candidates, k):
     if not candidates:
         return []
 
-    # Max items per category (e.g., 30% or at least 2)
     category_cap = max(2, int(k * 0.3))
     
     selected_items = []
@@ -337,8 +459,18 @@ async def recommend(user_id: str, k: int = 10):
             recommendations = _diversify_recommendations(trending_candidates, k)
             
         else:
-            # 2. Predict User Vector
+            # 2. Predict User Vector (Retrieval Phase)
             user_emb_str, age, gender, region, visits, pref_cat, subscription, device = user_profile
+            
+            # Handle Nulls
+            age = age if age is not None else 0
+            visits = visits if visits is not None else 0
+            gender = gender if gender is not None else ""
+            region = region if region is not None else ""
+            pref_cat = pref_cat if pref_cat is not None else ""
+            subscription = subscription if subscription is not None else ""
+            device = device if device is not None else ""
+
             user_emb = np.fromstring(user_emb_str[1:-1], sep=",")
             
             inputs = {
@@ -367,13 +499,16 @@ async def recommend(user_id: str, k: int = 10):
             query_vector_list = await asyncio.to_thread(_predict_user_embedding, inputs)
             
             # 3. Retrieval Phase
-            candidate_limit = k * 4
+            candidate_limit = k * 10
             rows = await asyncio.to_thread(_search_items, query_vector_list, candidate_limit, user_id)
             
-            # 4. Scoring Phase (Recency Boost)
-            boosted_candidates = _apply_recency_boost(rows)
+            # 4. Ranking Phase (New L2 Layer)
+            ranked_candidates = await asyncio.to_thread(_rank_candidates, user_profile, rows)
+
+            # 5. Scoring Phase (Recency Boost)
+            boosted_candidates = _apply_recency_boost(ranked_candidates)
             
-            # 5. Diversification Phase
+            # 6. Diversification Phase
             recommendations = _diversify_recommendations(boosted_candidates, k)
         
         # Save to Cache

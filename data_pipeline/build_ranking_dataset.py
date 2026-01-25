@@ -1,0 +1,103 @@
+import tensorflow as tf
+import numpy as np
+import pandas as pd
+from .build_dataset import build_training_dataframe
+from .load_items import load_items
+
+def build_ranking_dataset(negatives_per_positive=10, batch_size=128):
+    """
+    Builds a dataset for ranking with negative sampling.
+    """
+    df_pos = build_training_dataframe()
+    df_pos["label"] = 1.0
+    
+    all_items = load_items()
+    all_item_ids = all_items["item_id"].unique()
+    
+    neg_rows = []
+    users = df_pos["user_id"].values
+    
+    num_negatives = len(df_pos) * negatives_per_positive
+    sampled_item_ids = np.random.choice(all_item_ids, size=num_negatives)
+    users_repeated = np.repeat(users, negatives_per_positive)
+    
+    # Negative DataFrame
+    df_neg = pd.DataFrame({
+        "user_id": users_repeated,
+        "item_id": sampled_item_ids,
+        "label": 0.0
+    })
+    
+    user_features_cols = ["user_id", "age", "gender", "region", "visits", "pref_cat", "subscription", "device", "user_embedding"]
+    df_users_unique = df_pos[user_features_cols].drop_duplicates("user_id")
+    
+    item_features_cols = ["item_id", "category", "lang", "title", "publish_date", "item_embedding"]
+    df_items_all = all_items[item_features_cols]
+    
+    df_neg = df_neg.merge(df_users_unique, on="user_id", how="left")
+    df_neg = df_neg.merge(df_items_all, on="item_id", how="left")
+    df_neg = df_neg.dropna()
+    
+    keep_cols = [
+        "user_id", "age", "gender", "region", "visits", "pref_cat", "subscription", "device", "user_embedding",
+        "item_id", "category", "lang", "title", "publish_date", "item_embedding",
+        "label"
+    ]
+    
+    df_pos_clean = df_pos[[c for c in keep_cols if c in df_pos.columns]]
+    df_neg_clean = df_neg[[c for c in keep_cols if c in df_neg.columns]]
+    
+    df_final = pd.concat([df_pos_clean, df_neg_clean], axis=0, ignore_index=True)
+    df_final = df_final.sample(frac=1).reset_index(drop=True)
+
+    str_cols = ["gender", "region", "pref_cat", "subscription", "device", "category", "lang", "title"]
+    for c in str_cols:
+        if c in df_final.columns:
+            df_final[c] = df_final[c].fillna("").astype(str)
+            
+    int_cols = ["age", "visits"]
+    for c in int_cols:
+         if c in df_final.columns:
+             df_final[c] = df_final[c].fillna(0).astype("int64")
+             
+    if "publish_date" in df_final.columns:
+        if pd.api.types.is_datetime64_any_dtype(df_final["publish_date"]):
+             df_final["publish_date"] = df_final["publish_date"].astype("int64") // 10**9
+        else:
+             df_final["publish_date"] = pd.to_numeric(df_final["publish_date"], errors='coerce').fillna(0).astype("int64")
+
+    data_dict = dict(df_final)
+    
+    for col in ["user_embedding", "item_embedding"]:
+        if col in data_dict:
+            sample = data_dict[col].iloc[0] if len(data_dict[col]) > 0 else None
+            
+            if isinstance(sample, str):
+                 data_dict[col] = np.stack(data_dict[col].apply(lambda x: np.fromstring(x[1:-1], sep=",") if isinstance(x, str) else np.zeros(384)).values)
+            else:
+                 data_dict[col] = np.stack(data_dict[col].apply(lambda x: x if isinstance(x, (np.ndarray, list)) else np.zeros(384)).values)
+            
+            data_dict[col] = data_dict[col].astype(np.float32)
+
+    ds = tf.data.Dataset.from_tensor_slices(data_dict)
+    
+    def _serialize_ranking_row(row):
+        features = {}
+        for key in ["user_embedding", "age", "gender", "region", "visits", "pref_cat", "subscription", "device"]:
+            if key in row:
+                features[key] = row[key]
+        
+        for key in ["item_embedding", "category", "lang", "publish_date"]:
+             if key in row:
+                features[key] = row[key]
+
+        features["user_embedding"] = tf.cast(features["user_embedding"], tf.float32)
+        features["item_embedding"] = tf.cast(features["item_embedding"], tf.float32)
+        features["label"] = tf.cast(row["label"], tf.float32)
+        
+        return features
+
+    ds = ds.map(_serialize_ranking_row, num_parallel_calls=tf.data.AUTOTUNE)
+    ds = ds.batch(batch_size).prefetch(tf.data.AUTOTUNE)
+    
+    return ds

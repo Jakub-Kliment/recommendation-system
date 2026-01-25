@@ -29,10 +29,10 @@ def test_recommend_success(mock_get_db_cursor):
         (dummy_emb_str, 25, 'male', 'US', 10, 'Tech', 'free', 'mobile'), 
     ]
     
-    # item_id, title, category, publish_date, similarity
+    # item_id, title, category, publish_date, lang, item_embedding, similarity
     mock_cursor.fetchall.return_value = [
-        ("item_101", "Test Item 1", "Tech", None, 0.95),
-        ("item_102", "Test Item 2", "AI", None, 0.90)
+        ("item_101", "Test Item 1", "Tech", None, "en", "[0.1, 0.2]", 0.95),
+        ("item_102", "Test Item 2", "AI", None, "en", "[0.3, 0.4]", 0.90)
     ]
 
     mock_model = MagicMock()
@@ -117,7 +117,7 @@ def test_recommend_cache_miss_saves_to_redis(mock_redis, mock_get_db_cursor):
     mock_cursor.fetchone.return_value = (dummy_emb_str, 25, 'male', 'US', 10, 'Tech', 'free', 'mobile')
     
     mock_cursor.fetchall.return_value = [
-        ("item_101", "New Item", "Tech", None, 0.95)
+        ("item_101", "New Item", "Tech", None, "en", "[0.1, 0.2]", 0.95)
     ]
     
     mock_model = MagicMock()

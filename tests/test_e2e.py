@@ -15,13 +15,23 @@ from data_pipeline.db_connection import get_db_cursor
 client = TestClient(app)
 
 def run_training_script():
+    # 1. Train Retrieval Model
     script_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../scripts/train.py'))
     result = subprocess.run([sys.executable, script_path], capture_output=True, text=True)
     if result.returncode != 0:
-        print("Training failed:")
+        print("Retrieval Training failed:")
         print(result.stderr)
-        raise RuntimeError("Training script failed")
-    return result.stdout
+        raise RuntimeError("Retrieval Training script failed")
+        
+    # 2. Train Ranking Model
+    ranker_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../scripts/train_ranker.py'))
+    result_ranker = subprocess.run([sys.executable, ranker_path], capture_output=True, text=True)
+    if result_ranker.returncode != 0:
+        print("Ranking Training failed:")
+        print(result_ranker.stderr)
+        raise RuntimeError("Ranking Training script failed")
+        
+    return result.stdout + "\n" + result_ranker.stdout
 
 @pytest.mark.e2e
 def test_full_system_lifecycle():
