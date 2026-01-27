@@ -22,6 +22,9 @@ def train_ranker():
     user_cat_features = ["gender", "region", "pref_cat", "subscription", "device"]
     item_cat_features = ["category", "lang"]
     
+    # Add item_id for sequential modeling
+    vocabularies["item_id"] = train_df["item_id"].unique().tolist()
+    
     for feature in user_cat_features + item_cat_features:
         vocabularies[feature] = train_df[feature].unique().tolist()
         print(f"Feature '{feature}' vocabulary size: {len(vocabularies[feature])}")
@@ -49,6 +52,14 @@ def train_ranker():
     model.fit(train_ds, epochs=5, validation_data=test_ds)
     
     # Save
+    from datetime import datetime
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    
+    base_save_path = os.path.join(os.path.dirname(__file__), f'../saved_models/{timestamp}_ranker')
+    os.makedirs(base_save_path, exist_ok=True)
+    
+    print(f"Saving Ranking Model to {base_save_path}...")
+    tf.saved_model.save(model, base_save_path)
 
 if __name__ == "__main__":
     train_ranker()

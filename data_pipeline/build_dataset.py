@@ -9,10 +9,25 @@ from models.utils import USER_FEATURES, ITEM_FEATURES, INTERACTION_FEATURES
 
 
 def build_training_dataframe():
-    """Merge Users and Items onto Interactions."""
+    """Merge Users and Items onto Interactions and build sequences."""
     users = load_users()
     items = load_items()
     interactions = load_interactions()
+
+    # Sort by time to build sequences
+    interactions = interactions.sort_values(["user_id", "action_time"])
+
+    # Generate history (last 10 item_ids)
+    def _generate_history_series(item_ids_series, n=10):
+        item_ids = item_ids_series.tolist()
+        history_list = []
+        for i in range(len(item_ids)):
+            h = item_ids[max(0, i-n):i]
+            h = ([""] * (n - len(h))) + h
+            history_list.append(h)
+        return history_list
+
+    interactions["history"] = interactions.groupby("user_id")["item_id"].transform(lambda x: _generate_history_series(x))
 
     df = interactions.merge(users, on="user_id", how="inner")
     df = df.merge(items, on="item_id", how="inner")
@@ -45,8 +60,8 @@ def build_training_dataframe():
     # Fill NaNs for numerical features
     int_cols = ["age", "visits"]
     for c in int_cols:
-         if c in df.columns:
-             df[c] = df[c].fillna(0)
+        if c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors='coerce').fillna(0).astype("int64")
 
     return df
 
@@ -74,7 +89,7 @@ def build_tf_dataset(batch_size=128, shuffle=True, shuffle_buffer_size=10_000):
     
     data_dict = dict(df)
     
-    for col in ["user_embedding", "item_embedding"]:
+    for col in ["user_embedding", "item_embedding", "history"]:
         if col in data_dict:
             data_dict[col] = np.stack(data_dict[col].values)
 

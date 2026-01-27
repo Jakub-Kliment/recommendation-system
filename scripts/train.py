@@ -25,6 +25,9 @@ def train():
     user_cat_features = ["gender", "region", "pref_cat", "subscription", "device"]
     item_cat_features = ["category", "lang"]
     
+    # Add item_id to vocabularies for sequential modeling
+    vocabularies["item_id"] = train_df["item_id"].unique().tolist()
+    
     for feature in user_cat_features + item_cat_features:
         vocabularies[feature] = train_df[feature].unique().tolist()
         print(f"Feature '{feature}' vocabulary size: {len(vocabularies[feature])}")

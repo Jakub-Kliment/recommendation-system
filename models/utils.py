@@ -12,10 +12,12 @@ USER_FEATURES = {
     "last_visit": tf.int64,
     "device": tf.string,
     "user_embedding": tf.float32,  # vector(384)
+    "history": tf.string, # Sequence of item_ids
 }
 
 USER_SHAPES = {
     "user_embedding": (384,),
+    "history": (10,),
 }
 
 ITEM_FEATURES = {

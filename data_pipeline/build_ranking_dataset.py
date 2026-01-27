@@ -28,7 +28,7 @@ def build_ranking_dataset(negatives_per_positive=10, batch_size=128):
         "label": 0.0
     })
     
-    user_features_cols = ["user_id", "age", "gender", "region", "visits", "pref_cat", "subscription", "device", "user_embedding"]
+    user_features_cols = ["user_id", "age", "gender", "region", "visits", "pref_cat", "subscription", "device", "user_embedding", "history"]
     df_users_unique = df_pos[user_features_cols].drop_duplicates("user_id")
     
     item_features_cols = ["item_id", "category", "lang", "title", "publish_date", "item_embedding"]
@@ -39,7 +39,7 @@ def build_ranking_dataset(negatives_per_positive=10, batch_size=128):
     df_neg = df_neg.dropna()
     
     keep_cols = [
-        "user_id", "age", "gender", "region", "visits", "pref_cat", "subscription", "device", "user_embedding",
+        "user_id", "age", "gender", "region", "visits", "pref_cat", "subscription", "device", "user_embedding", "history",
         "item_id", "category", "lang", "title", "publish_date", "item_embedding",
         "label"
     ]
@@ -68,22 +68,26 @@ def build_ranking_dataset(negatives_per_positive=10, batch_size=128):
 
     data_dict = dict(df_final)
     
-    for col in ["user_embedding", "item_embedding"]:
+    for col in ["user_embedding", "item_embedding", "history"]:
         if col in data_dict:
             sample = data_dict[col].iloc[0] if len(data_dict[col]) > 0 else None
             
-            if isinstance(sample, str):
+            if col == "history":
+                 # history is already list of strings, just stack
+                 data_dict[col] = np.stack(data_dict[col].values)
+            elif isinstance(sample, str):
                  data_dict[col] = np.stack(data_dict[col].apply(lambda x: np.fromstring(x[1:-1], sep=",") if isinstance(x, str) else np.zeros(384)).values)
             else:
                  data_dict[col] = np.stack(data_dict[col].apply(lambda x: x if isinstance(x, (np.ndarray, list)) else np.zeros(384)).values)
             
-            data_dict[col] = data_dict[col].astype(np.float32)
+            if col != "history":
+                data_dict[col] = data_dict[col].astype(np.float32)
 
     ds = tf.data.Dataset.from_tensor_slices(data_dict)
     
     def _serialize_ranking_row(row):
         features = {}
-        for key in ["user_embedding", "age", "gender", "region", "visits", "pref_cat", "subscription", "device"]:
+        for key in ["user_embedding", "age", "gender", "region", "visits", "pref_cat", "subscription", "device", "history"]:
             if key in row:
                 features[key] = row[key]
         

@@ -202,6 +202,21 @@ def _fetch_user_profile(user_id: str):
         """, (user_id,))
         return cursor.fetchone()
 
+def _fetch_user_history(user_id: str, n: int = 10):
+    with get_db_cursor() as cursor:
+        cursor.execute("""
+            SELECT item_id 
+            FROM Interactions 
+            WHERE user_id = %s 
+            ORDER BY action_time DESC 
+            LIMIT %s
+        """, (user_id, n))
+        rows = cursor.fetchall()
+        history = [row[0] for row in rows]
+        # Pad with empty strings
+        history = ([""] * (n - len(history))) + history
+        return history
+
 def _predict_user_embedding(inputs):
     global user_model
     try:
@@ -254,7 +269,7 @@ def _get_trending_items(limit):
             })
         return results
 
-def _rank_candidates(user_profile, candidates):
+def _rank_candidates(user_profile, user_history, candidates):
     """
     Re-scores candidates using the L2 Ranking Model.
     """
@@ -288,6 +303,7 @@ def _rank_candidates(user_profile, candidates):
         "pref_cat": tf.convert_to_tensor(np.repeat(pref_cat, num_candidates), dtype=tf.string),
         "subscription": tf.convert_to_tensor(np.repeat(subscription, num_candidates), dtype=tf.string),
         "device": tf.convert_to_tensor(np.repeat(device, num_candidates), dtype=tf.string),
+        "history": tf.convert_to_tensor(np.tile(user_history, (num_candidates, 1)), dtype=tf.string),
     }
 
     item_embeddings = []
@@ -450,8 +466,10 @@ async def recommend(user_id: str, k: int = 10):
     try:
         recommendations = []
         
-        # 1. Fetch User Profile
-        user_profile = await asyncio.to_thread(_fetch_user_profile, user_id)
+        user_profile_task = asyncio.to_thread(_fetch_user_profile, user_id)
+        user_history_task = asyncio.to_thread(_fetch_user_history, user_id)
+        
+        user_profile, user_history = await asyncio.gather(user_profile_task, user_history_task)
         
         if not user_profile:
             logger.info(f"Cold-Start User {user_id}: Falling back to Trending items.")
@@ -482,6 +500,7 @@ async def recommend(user_id: str, k: int = 10):
                 "pref_cat": tf.convert_to_tensor([pref_cat], dtype=tf.string),
                 "subscription": tf.convert_to_tensor([subscription], dtype=tf.string),
                 "device": tf.convert_to_tensor([device], dtype=tf.string),
+                "history": tf.convert_to_tensor([user_history], dtype=tf.string),
             }
             
             # Satisfy model signature
@@ -502,8 +521,7 @@ async def recommend(user_id: str, k: int = 10):
             candidate_limit = k * 10
             rows = await asyncio.to_thread(_search_items, query_vector_list, candidate_limit, user_id)
             
-            # 4. Ranking Phase (New L2 Layer)
-            ranked_candidates = await asyncio.to_thread(_rank_candidates, user_profile, rows)
+            ranked_candidates = await asyncio.to_thread(_rank_candidates, user_profile, user_history, rows)
 
             # 5. Scoring Phase (Recency Boost)
             boosted_candidates = _apply_recency_boost(ranked_candidates)

@@ -28,11 +28,22 @@ class UserModel(tf.keras.Model):
                 vocabulary=vocab, mask_token=None
             )
             self.embeddings[feature] = tf.keras.layers.Embedding(
-                input_dim=len(vocab) + 1, # +1 for OOV
+                input_dim=len(vocab) + 2, # +1 for OOV, +1 for potential masking
                 output_dim=32 # Increased dimension
             )
 
-        # 3. Dense Tower (ResNet-like)
+        # 3. Sequential History (GRU)
+        item_vocab = vocabularies["item_id"]
+        self.history_lookup = tf.keras.layers.StringLookup(
+            vocabulary=item_vocab, mask_token=""
+        )
+        self.history_embedding = tf.keras.layers.Embedding(
+            input_dim=len(item_vocab) + 2, # +1 for OOV, +1 for mask
+            output_dim=64
+        )
+        self.history_gru = tf.keras.layers.GRU(64)
+
+        # 4. Dense Tower (ResNet-like)
         self.projection = tf.keras.layers.Dense(256, activation="relu")
         
         self.res_blocks = []
@@ -66,10 +77,15 @@ class UserModel(tf.keras.Model):
         # C. Raw History Embedding
         raw_embedding = inputs["user_embedding"]
         
-        # D. Concatenate All
-        concat_inputs = tf.concat([age_feat, visits_feat] + cat_embeddings + [raw_embedding], axis=1)
+        # D. Sequential History
+        history_ids = self.history_lookup(inputs["history"])
+        history_embs = self.history_embedding(history_ids)
+        history_feat = self.history_gru(history_embs)
+
+        # E. Concatenate All
+        concat_inputs = tf.concat([age_feat, visits_feat] + cat_embeddings + [raw_embedding, history_feat], axis=1)
         
-        # E. Dense Tower with Residuals
+        # F. Dense Tower with Residuals
         x = self.projection(concat_inputs)
         
         for block in self.res_blocks:
