@@ -87,3 +87,44 @@ def test_build_tf_dataset(mock_load_users, mock_load_items, mock_load_interactio
     
     assert features["user_embedding"].shape == (2, 384)
     assert features["item_embedding"].shape == (2, 384)
+
+@patch("data_pipeline.build_dataset.load_interactions")
+@patch("data_pipeline.build_dataset.load_items")
+@patch("data_pipeline.build_dataset.load_users")
+def test_build_dataset_edge_cases(mock_load_users, mock_load_items, mock_load_interactions):
+    # 1. Test Empty Data
+    mock_load_users.return_value = pd.DataFrame(columns=["user_id", "user_embedding"])
+    mock_load_items.return_value = pd.DataFrame(columns=["item_id", "item_embedding"])
+    mock_load_interactions.return_value = pd.DataFrame(columns=["user_id", "item_id", "action_time"])
+    
+    df_empty = build_training_dataframe()
+    assert df_empty.empty
+    
+    # 2. Test NaN Handling
+    users = pd.DataFrame({
+        "user_id": ["u1"],
+        "user_embedding": [np.zeros(384)],
+        "age": [None],
+        "gender": [None] 
+    })
+    items = pd.DataFrame({
+        "item_id": ["i1"],
+        "item_embedding": [np.zeros(384)],
+        "category": [None]
+    })
+    interactions = pd.DataFrame({
+        "user_id": ["u1"],
+        "item_id": ["i1"],
+        "action_time": pd.to_datetime(["2023-01-01"])
+    })
+    
+    mock_load_users.return_value = users
+    mock_load_items.return_value = items
+    mock_load_interactions.return_value = interactions
+    
+    df_nan = build_training_dataframe()
+    
+    assert df_nan["age"].iloc[0] == 0.0
+    assert df_nan["gender"].iloc[0] == ""
+    assert df_nan["category"].iloc[0] == ""
+    assert "history" in df_nan.columns

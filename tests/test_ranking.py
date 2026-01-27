@@ -22,7 +22,8 @@ def mock_vocabularies():
         "subscription": ["free", "premium"],
         "device": ["mobile", "pc"],
         "category": ["Tech", "Health"],
-        "lang": ["en", "fr"]
+        "lang": ["en", "fr"],
+        "item_id": ["i_A", "i_B"]
     }
 
 def test_ranking_model_shape(mock_vocabularies):
@@ -46,6 +47,7 @@ def test_ranking_model_shape(mock_vocabularies):
         "pref_cat": tf.constant(["Tech"] * batch_size, dtype=tf.string),
         "subscription": tf.constant(["free"] * batch_size, dtype=tf.string),
         "device": tf.constant(["mobile"] * batch_size, dtype=tf.string),
+        "history": tf.constant([["i_A"]*10] * batch_size, dtype=tf.string),
         
         # Item Features
         "item_embedding": tf.random.normal((batch_size, 384)),
@@ -83,7 +85,8 @@ def test_build_ranking_dataset_logic(mock_load_items, mock_build_positives):
         "category": ["Tech"],
         "lang": ["en"],
         "title": ["Title A"],
-        "publish_date": [1600000000]
+        "publish_date": [1600000000],
+        "history": [[""] * 10]
     })
     mock_build_positives.return_value = df_pos
     

@@ -75,6 +75,7 @@ def test_index_items_model_load_fail(mock_tf_load, capsys):
 def test_train_script_flow(mock_build_df, mock_build_ds, mock_load_items, mock_retrieval_model, mock_save):
     # 1. Mock Data Generation
     train_df = pd.DataFrame({
+        "item_id": ["item_1"],
         "gender": ["male"], "region": ["US"], "pref_cat": ["Tech"], 
         "subscription": ["free"], "device": ["mobile"],
         "category": ["Tech"], "lang": ["en"],
@@ -111,3 +112,24 @@ def test_train_script_flow(mock_build_df, mock_build_ds, mock_load_items, mock_r
     mock_model_instance.fit.assert_called_once()
 
     assert mock_save.call_count == 2
+
+from scripts.scheduler import run_training, run_indexing
+
+@patch("scripts.scheduler.subprocess.run")
+def test_scheduler_jobs(mock_subprocess):
+    # Test Training Job Success
+    mock_subprocess.return_value.returncode = 0
+    mock_subprocess.return_value.stdout = "Success"
+    
+    run_training()
+    mock_subprocess.assert_called()
+    assert "train.py" in mock_subprocess.call_args[0][0][1]
+    
+    # Test Indexing Job Failure
+    mock_subprocess.reset_mock()
+    mock_subprocess.return_value.returncode = 1
+    mock_subprocess.return_value.stderr = "Error"
+    
+    run_indexing()
+    mock_subprocess.assert_called()
+    assert "index_items.py" in mock_subprocess.call_args[0][0][1]
