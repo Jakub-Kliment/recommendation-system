@@ -2,6 +2,7 @@ services:
   test_runner:
     build: .
     image: newsletter_app:test
+    user: root
     volumes:
       - .:/app
     environment:

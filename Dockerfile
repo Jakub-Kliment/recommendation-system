@@ -8,6 +8,9 @@ ENV PYTHONUNBUFFERED=1
 # Set the working directory in the container
 WORKDIR /app
 
+# Create a non-root user
+RUN groupadd -r appgroup && useradd -r -g appgroup appuser
+
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
     gcc \
@@ -19,8 +22,15 @@ RUN apt-get update && apt-get install -y \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy the project code into the container
-COPY . .
+# Copy the project code into the container with correct ownership
+COPY --chown=appuser:appgroup . .
+
+# Create directories for volumes and ensure permissions
+RUN mkdir -p /app/saved_models /app/data /app/.pytest_cache && \
+    chown -R appuser:appgroup /app/saved_models /app/data /app/.pytest_cache
+
+# Switch to the non-root user
+USER appuser
 
 # Expose the port the app runs on
 EXPOSE 8000

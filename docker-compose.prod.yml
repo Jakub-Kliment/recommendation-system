@@ -13,6 +13,16 @@ services:
     restart: always
     networks:
       - recsys-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
 
   api:
     image: newsletter_app:prod
@@ -31,11 +41,23 @@ services:
       - REDIS_HOST=cache
       - REDIS_PORT=6379
     depends_on:
-      - db
-      - cache
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
     restart: always
     networks:
       - recsys-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 2G
 
   cache:
     image: redis:alpine
@@ -43,6 +65,16 @@ services:
     restart: always
     networks:
       - recsys-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
 
   worker:
     image: newsletter_app:prod
@@ -60,10 +92,17 @@ services:
       - REDIS_HOST=cache
       - REDIS_PORT=6379
     depends_on:
-      - db
-      - cache
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
     networks:
       - recsys-net
+    deploy:
+      resources:
+        limits:
+          cpus: '4.0'
+          memory: 4G
 
 networks:
   recsys-net:
