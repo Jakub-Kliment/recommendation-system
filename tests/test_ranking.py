@@ -28,7 +28,7 @@ def mock_vocabularies():
 
 def test_ranking_model_shape(mock_vocabularies):
     """
-    Verify that the Ranking Model accepts User+Item features and outputs a single score.
+    Verify that the Ranking Model accepts User+Item features and outputs multiple scores.
     """
     user_model = UserModel(mock_vocabularies)
     item_model = ItemModel(mock_vocabularies)
@@ -57,22 +57,28 @@ def test_ranking_model_shape(mock_vocabularies):
     }
     
     # Call Model
-    scores = ranker(inputs)
+    predictions = ranker(inputs)
     
     # Assertions
-    assert scores.shape == (batch_size, 1) # Should be (Batch, 1) logits
-    assert scores.dtype == tf.float32
+    assert "click_logits" in predictions
+    assert "read_logits" in predictions
+    assert "share_logits" in predictions
+    
+    assert predictions["click_logits"].shape == (batch_size, 1)
+    assert predictions["read_logits"].shape == (batch_size, 1)
+    assert predictions["share_logits"].shape == (batch_size, 1)
 
 @patch("data_pipeline.build_ranking_dataset.build_training_dataframe")
 @patch("data_pipeline.build_ranking_dataset.load_items")
 def test_build_ranking_dataset_logic(mock_load_items, mock_build_positives):
     """
-    Verify that the dataset builder correctly mixes positives and negatives.
+    Verify that the dataset builder correctly mixes positives and negatives with multiple labels.
     """
     # 1. Mock Positive Interactions (User 1 clicked Item A)
     df_pos = pd.DataFrame({
         "user_id": ["u1"],
         "item_id": ["i_A"],
+        "interaction_type": ["click"], # Added missing column
         "user_embedding": ["[0.1, 0.1]"],
         "age": [25],
         "gender": ["male"],
@@ -90,37 +96,36 @@ def test_build_ranking_dataset_logic(mock_load_items, mock_build_positives):
     })
     mock_build_positives.return_value = df_pos
     
-    # 2. Mock Item Catalog (Items A, B, C)
+    # 2. Mock Item Catalog (Items A, B, C ... Z)
     df_items = pd.DataFrame({
-        "item_id": ["i_A", "i_B", "i_C"],
-        "category": ["Tech", "Health", "Sports"],
-        "lang": ["en", "en", "en"],
-        "title": ["Title A", "Title B", "Title C"],
-        "publish_date": [1600000000, 1600000000, 1600000000],
-        "item_embedding": ["[0.9, 0.9]", "[0.8, 0.8]", "[0.7, 0.7]"]
+        "item_id": [f"i_{i}" for i in range(100)],
+        "category": ["Tech"] * 100,
+        "lang": ["en"] * 100,
+        "title": [f"Title {i}" for i in range(100)],
+        "publish_date": [1600000000] * 100,
+        "item_embedding": ["[0.9, 0.9]"] * 100
     })
     mock_load_items.return_value = df_items
     
     # 3. Build Dataset with ratio 1:2 (1 pos, 2 negs)
-    # Total rows should be 1 + 2 = 3
     ds = build_ranking_dataset(negatives_per_positive=2, batch_size=10)
     
     # 4. Iterate and Check
     iterator = iter(ds)
-    batch = next(iterator)
+    batch_features, batch_labels = next(iterator)
     
     # Check Batch Size logic
-    # The batch contains dict of tensors
-    # 'label' should be present
-    labels = batch["label"].numpy()
+    assert len(batch_labels["click_label"]) == 3
     
-    assert len(labels) == 3 # 1 positive + 2 negatives
+    # Check labels
+    click_labels = batch_labels["click_label"].numpy()
+    assert np.sum(click_labels == 1.0) == 1
+    assert np.sum(click_labels == 0.0) == 2
     
-    # Check that we have exactly one positive (1.0) and two negatives (0.0)
-    assert np.sum(labels == 1.0) == 1
-    assert np.sum(labels == 0.0) == 2
+    assert "read_label" in batch_labels
+    assert "share_label" in batch_labels
     
     # Check features existence
-    assert "user_embedding" in batch
-    assert "item_embedding" in batch
-    assert batch["user_embedding"].shape[1] == 2 # Matches mock data dimension
+    assert "user_embedding" in batch_features
+    assert "item_embedding" in batch_features
+

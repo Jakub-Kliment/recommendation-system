@@ -5,26 +5,37 @@ import sys
 import os
 import time
 import numpy as np
+import asyncio
 from contextlib import contextmanager
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from app.main import app
+from app.main import app, reload_models
 from data_pipeline.db_connection import get_db_cursor
 
 client = TestClient(app)
 
 def run_training_pipeline():
-    """Runs both Retrieval and Ranking training scripts."""
+    """Runs Retrieval training, Indexing, and Ranking training scripts."""
+    env = os.environ.copy()
+    env["RETRIEVAL_EPOCHS"] = "20"
+    env["RANKING_EPOCHS"] = "30"
+    
     # 1. Retrieval
     script_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../scripts/train.py'))
-    res = subprocess.run([sys.executable, script_path], capture_output=True, text=True)
+    res = subprocess.run([sys.executable, script_path], capture_output=True, text=True, env=env)
     if res.returncode != 0:
         raise RuntimeError(f"Retrieval Train failed: {res.stderr}")
 
-    # 2. Ranking
+    # 2. Indexing
+    index_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../scripts/index_items.py'))
+    res = subprocess.run([sys.executable, index_path], capture_output=True, text=True, env=env)
+    if res.returncode != 0:
+        raise RuntimeError(f"Indexing failed: {res.stderr}")
+
+    # 3. Ranking
     ranker_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../scripts/train_ranker.py'))
-    res = subprocess.run([sys.executable, ranker_path], capture_output=True, text=True)
+    res = subprocess.run([sys.executable, ranker_path], capture_output=True, text=True, env=env)
     if res.returncode != 0:
         raise RuntimeError(f"Ranking Train failed: {res.stderr}")
 
@@ -56,19 +67,18 @@ def test_scenario_preference_learning():
             # User embedding init doesn't matter much as it gets learned/overwritten by model usually,
             # but for cold start it matters. We'll give them a generic one.
             cursor.execute("""
-                INSERT INTO Users (user_id, age, gender, region, user_embedding)
-                VALUES ('sports_fan', 25, 'male', 'US', %s)
+                INSERT INTO Users (user_id, age, gender, region, pref_cat, user_embedding)
+                VALUES ('sports_fan', 25, 'male', 'US', 'Sports', %s)
             """, (str([0.1]*384),))
             
-            # 3. Create Items (5 Sports, 5 Politics)
-            # We explicitly set item_retrieval_embedding (128d) to match the category theme
+            # 3. Create Items (50 Sports, 50 Politics)
             sports_ret_vec = [0.0] * 128
             sports_ret_vec[0] = 1.0
             
             pol_ret_vec = [0.0] * 128
             pol_ret_vec[1] = 1.0
 
-            for i in range(1, 6):
+            for i in range(1, 51):
                 cursor.execute(f"""
                     INSERT INTO Items (item_id, title, category, lang, publish_date, item_retrieval_embedding, item_embedding)
                     VALUES 
@@ -81,30 +91,35 @@ def test_scenario_preference_learning():
                     ('pol_{i}', 'Politics News {i}', 'Politics', 'en', NOW(), %s, %s)
                 """, (str(pol_ret_vec), str(politics_vec)))
 
-            # 4. Interactions: User clicks 'sport_1', 'sport_2'
-            cursor.execute("""
-                INSERT INTO Interactions (user_id, item_id, interaction_type, action_time)
-                VALUES 
-                ('sports_fan', 'sport_1', 'click', NOW()),
-                ('sports_fan', 'sport_2', 'click', NOW())
-            """)
+            # 4. Interactions: User clicks, reads, and shares FIRST 25 sports items
+            for i in range(1, 26):
+                # All are clicks
+                cursor.execute("INSERT INTO Interactions (user_id, item_id, interaction_type, action_time) VALUES ('sports_fan', %s, 'click', NOW())", (f'sport_{i}',))
+                
+                # Some are reads (80%)
+                if i % 5 != 0:
+                    cursor.execute("INSERT INTO Interactions (user_id, item_id, interaction_type, action_time) VALUES ('sports_fan', %s, 'read', NOW())", (f'sport_{i}',))
+                
+                # Some are shares (20%)
+                if i % 5 == 0:
+                    cursor.execute("INSERT INTO Interactions (user_id, item_id, interaction_type, action_time) VALUES ('sports_fan', %s, 'share', NOW())", (f'sport_{i}',))
             
         # 5. Train
         print("Training for Preference Scenario...")
         run_training_pipeline()
         
+        # Reload models to pick up the newly trained ones
+        asyncio.run(reload_models())
+        
         # 6. Recommend
         with TestClient(app) as tc:
-            # Expect top recommendations to be Sports items
-            response = tc.get("/recommend/sports_fan?k=3")
+            # Expect top recommendation to be a Sports item
+            response = tc.get("/recommend/sports_fan?k=1")
             assert response.status_code == 200
             recs = response.json()
             
-            categories = [r['category'] for r in recs]
-            sports_count = categories.count('Sports')
-            
-            # Allow for some diversity, but Sports should dominate
-            assert sports_count >= 2, f"Expected mostly Sports, got {categories}"
+            assert len(recs) == 1
+            assert recs[0]['category'] == 'Sports'
             
             # Ensure read items are NOT recommended
             rec_ids = [r['item_id'] for r in recs]

@@ -14,8 +14,20 @@ load_dotenv()
 
 def index_items():
     print("Loading Item Tower...")
-    model_path = os.path.join(os.path.dirname(__file__), '../saved_models/item_tower')
+    base_path = os.path.join(os.path.dirname(__file__), '../saved_models')
+    
     try:
+        if os.path.exists(base_path):
+            subdirs = [d for d in os.listdir(base_path) if os.path.isdir(os.path.join(base_path, d)) and "ranker" not in d]
+            subdirs.sort(reverse=True)
+            if not subdirs:
+                raise FileNotFoundError("No model versions found.")
+            latest_version = subdirs[0]
+            model_path = os.path.join(base_path, latest_version, 'item_tower')
+        else:
+             raise FileNotFoundError(f"Base path {base_path} does not exist.")
+             
+        print(f"Loading model from: {model_path}")
         item_model = tf.saved_model.load(model_path)
     except Exception as e:
         print(f"Error loading model: {e}")

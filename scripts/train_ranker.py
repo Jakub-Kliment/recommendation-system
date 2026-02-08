@@ -46,10 +46,11 @@ def train_ranker():
     train_ds = ds_unbatched.enumerate().filter(lambda x, y: x % 5 != 0).map(lambda x, y: y).batch(128)
 
     model = RankingModel(user_model, item_model)
-    model.compile(optimizer=tf.keras.optimizers.Adagrad(learning_rate=0.01))
+    model.compile(optimizer=tf.keras.optimizers.Adagrad(learning_rate=0.001))
 
-    print("Starting Ranking Training...")
-    model.fit(train_ds, epochs=5, validation_data=test_ds)
+    epochs = int(os.getenv("RANKING_EPOCHS", 5))
+    print(f"Starting Ranking Training for {epochs} epochs...")
+    model.fit(train_ds, epochs=epochs, validation_data=test_ds)
     
     # Save
     from datetime import datetime

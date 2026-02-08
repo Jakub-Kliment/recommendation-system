@@ -6,27 +6,44 @@ from .load_items import load_items
 
 def build_ranking_dataset(negatives_per_positive=10, batch_size=128):
     """
-    Builds a dataset for ranking with negative sampling.
+    Builds a dataset for ranking with negative sampling and multiple objectives.
     """
     df_pos = build_training_dataframe()
-    df_pos["label"] = 1.0
+    
+    # Define Multiple Labels for MTL
+    df_pos["click_label"] = 1.0
+    df_pos["read_label"] = df_pos["interaction_type"].apply(
+        lambda x: 1.0 if x in ["read", "like", "comment", "donate"] else 0.0
+    )
+    df_pos["share_label"] = df_pos["interaction_type"].apply(
+        lambda x: 1.0 if x == "share" else 0.0
+    )
     
     all_items = load_items()
     all_item_ids = all_items["item_id"].unique()
     
-    neg_rows = []
     users = df_pos["user_id"].values
-    
     num_negatives = len(df_pos) * negatives_per_positive
     sampled_item_ids = np.random.choice(all_item_ids, size=num_negatives)
     users_repeated = np.repeat(users, negatives_per_positive)
     
-    # Negative DataFrame
+    # Negative DataFrame (All labels are 0.0)
     df_neg = pd.DataFrame({
         "user_id": users_repeated,
         "item_id": sampled_item_ids,
-        "label": 0.0
+        "click_label": 0.0,
+        "read_label": 0.0,
+        "share_label": 0.0
     })
+    
+    # FILTER: Remove negative samples that are actually positive interactions (Vectorized)
+    df_neg = df_neg.merge(
+        df_pos[["user_id", "item_id"]], 
+        on=["user_id", "item_id"], 
+        how="left", 
+        indicator=True
+    )
+    df_neg = df_neg[df_neg["_merge"] == "left_only"].drop(columns=["_merge"])
     
     user_features_cols = ["user_id", "age", "gender", "region", "visits", "pref_cat", "subscription", "device", "user_embedding", "history"]
     df_users_unique = df_pos[user_features_cols].drop_duplicates("user_id")
@@ -41,7 +58,7 @@ def build_ranking_dataset(negatives_per_positive=10, batch_size=128):
     keep_cols = [
         "user_id", "age", "gender", "region", "visits", "pref_cat", "subscription", "device", "user_embedding", "history",
         "item_id", "category", "lang", "title", "publish_date", "item_embedding",
-        "label"
+        "click_label", "read_label", "share_label"
     ]
     
     df_pos_clean = df_pos[[c for c in keep_cols if c in df_pos.columns]]
@@ -97,11 +114,18 @@ def build_ranking_dataset(negatives_per_positive=10, batch_size=128):
 
         features["user_embedding"] = tf.cast(features["user_embedding"], tf.float32)
         features["item_embedding"] = tf.cast(features["item_embedding"], tf.float32)
-        features["label"] = tf.cast(row["label"], tf.float32)
         
-        return features
+        # Multiple Labels for MTL
+        labels = {
+            "click_label": tf.cast(row["click_label"], tf.float32),
+            "read_label": tf.cast(row["read_label"], tf.float32),
+            "share_label": tf.cast(row["share_label"], tf.float32),
+        }
+        
+        return features, labels
 
     ds = ds.map(_serialize_ranking_row, num_parallel_calls=tf.data.AUTOTUNE)
     ds = ds.batch(batch_size).prefetch(tf.data.AUTOTUNE)
     
     return ds
+

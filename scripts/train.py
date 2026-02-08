@@ -70,10 +70,11 @@ def train():
     )
 
     model = RetrievalModel(user_model, item_model, task)
-    model.compile(optimizer=tf.keras.optimizers.Adagrad(learning_rate=0.1))
+    model.compile(optimizer=tf.keras.optimizers.Adagrad(learning_rate=0.01))
 
-    print("Starting training...")
-    model.fit(train_ds, epochs=3)
+    epochs = int(os.getenv("RETRIEVAL_EPOCHS", 3))
+    print(f"Starting training for {epochs} epochs...")
+    model.fit(train_ds, epochs=epochs)
     
     from datetime import datetime
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")

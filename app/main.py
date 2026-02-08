@@ -34,22 +34,10 @@ user_model = None
 ranking_model = None
 redis_client = None
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    global user_model, ranking_model, redis_client
+async def reload_models():
+    """Reloads the latest versions of the User Tower and Ranking Model."""
+    global user_model, ranking_model
     
-    # Initialize Redis
-    try:
-        redis_host = os.getenv("REDIS_HOST", "localhost")
-        redis_port = int(os.getenv("REDIS_PORT", 6379))
-        redis_client = redis.Redis(host=redis_host, port=redis_port, db=0, decode_responses=True)
-        await asyncio.to_thread(redis_client.ping)
-        logger.info(f"Connected to Redis at {redis_host}:{redis_port}")
-    except Exception as e:
-        logger.warning(f"Could not connect to Redis: {e}. Caching will be disabled.")
-        redis_client = None
-
-    # Load Latest Model Versions
     base_path = os.path.join(os.path.dirname(__file__), '../saved_models')
     
     # 1. Load User Tower
@@ -99,6 +87,22 @@ async def lifespan(app: FastAPI):
     except Exception as e:
          logger.error(f"Error scanning for Ranking models: {e}")
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global redis_client
+    
+    # Initialize Redis
+    try:
+        redis_host = os.getenv("REDIS_HOST", "localhost")
+        redis_port = int(os.getenv("REDIS_PORT", 6379))
+        redis_client = redis.Redis(host=redis_host, port=redis_port, db=0, decode_responses=True)
+        await asyncio.to_thread(redis_client.ping)
+        logger.info(f"Connected to Redis at {redis_host}:{redis_port}")
+    except Exception as e:
+        logger.warning(f"Could not connect to Redis: {e}. Caching will be disabled.")
+        redis_client = None
+
+    await reload_models()
     yield
 
 app = FastAPI(title="Newsletter Recommender API", lifespan=lifespan)
@@ -333,25 +337,41 @@ def _rank_candidates(user_profile, user_history, candidates):
     inputs["publish_date"] = tf.convert_to_tensor(publish_dates, dtype=tf.int64)
     
     try:
-        logits = ranking_model(inputs)
-        scores = tf.nn.sigmoid(logits).numpy().flatten()
+        predictions = ranking_model(inputs)
+        
+        click_scores = tf.nn.sigmoid(predictions["click_logits"]).numpy().flatten()
+        read_scores = tf.nn.sigmoid(predictions["read_logits"]).numpy().flatten()
+        share_scores = tf.nn.sigmoid(predictions["share_logits"]).numpy().flatten()
+        
+        # Weighted Utility Scoring (Multi-Objective Optimization)
+        # Weights configurable via environment variables
+        W_CLICK = float(os.getenv("WEIGHT_CLICK", 0.3))
+        W_READ = float(os.getenv("WEIGHT_READ", 0.4))
+        W_SHARE = float(os.getenv("WEIGHT_SHARE", 0.3))
         
         ranked_candidates = []
         for i, row in enumerate(candidates):
+            utility_score = (W_CLICK * click_scores[i]) + (W_READ * read_scores[i]) + (W_SHARE * share_scores[i])
+            
             ranked_candidates.append({
                 "item_id": row[0],
                 "title": row[1],
                 "category": row[2],
                 "publish_date": row[3], 
-                "score": float(scores[i]),
+                "score": float(utility_score),
+                "click_prob": float(click_scores[i]),
+                "read_prob": float(read_scores[i]),
+                "share_prob": float(share_scores[i]),
                 "retrieval_score": float(row[6]) 
             })
+
             
         ranked_candidates.sort(key=lambda x: x["score"], reverse=True)
         return ranked_candidates
 
     except Exception as e:
         logger.error(f"Ranking failed: {e}")
+
         fallback = []
         for row in candidates:
             fallback.append({
