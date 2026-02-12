@@ -8,7 +8,11 @@ import os
 import sys
 import datetime
 import numpy as np
+import pandas as pd
 import tensorflow as tf
+import grpc
+from tensorflow_serving.apis import predict_pb2
+from tensorflow_serving.apis import prediction_service_pb2_grpc
 from fastapi import FastAPI, HTTPException, Request, BackgroundTasks
 from pydantic import BaseModel
 from typing import List
@@ -30,66 +34,15 @@ from models.utils import USER_FEATURES, ITEM_FEATURES
 
 load_dotenv()
 
-user_model = None
-ranking_model = None
+# Global Clients
+retrieval_stub = None
+ranking_stub = None
 redis_client = None
-
-async def reload_models():
-    """Reloads the latest versions of the User Tower and Ranking Model."""
-    global user_model, ranking_model
-    
-    base_path = os.path.join(os.path.dirname(__file__), '../saved_models')
-    
-    # 1. Load User Tower
-    try:
-        if os.path.exists(base_path):
-            subdirs = [d for d in os.listdir(base_path) if os.path.isdir(os.path.join(base_path, d)) and "ranker" not in d]
-            subdirs.sort(reverse=True) 
-        else:
-            subdirs = []
-            
-        if not subdirs:
-             logger.warning("No saved User Tower models found.")
-        else:
-            latest_version = subdirs[0]
-            model_path = os.path.join(base_path, latest_version, 'user_tower')
-            logger.info(f"Loading User Tower model from version: {latest_version}")
-            
-            try:
-                user_model = await asyncio.to_thread(tf.saved_model.load, model_path)
-                logger.info("User tower model loaded successfully.")
-            except Exception as e:
-                logger.error(f"Error loading User Tower from {model_path}: {e}")
-    except Exception as e:
-        logger.error(f"Error scanning for User Tower models: {e}")
-
-    # 2. Load Ranking Model
-    try:
-        if os.path.exists(base_path):
-            ranker_subdirs = [d for d in os.listdir(base_path) if os.path.isdir(os.path.join(base_path, d)) and "ranker" in d]
-            ranker_subdirs.sort(reverse=True)
-        else:
-            ranker_subdirs = []
-
-        if not ranker_subdirs:
-            logger.warning("No saved Ranking models found.")
-        else:
-            latest_ranker = ranker_subdirs[0]
-            ranker_path = os.path.join(base_path, latest_ranker)
-            logger.info(f"Loading Ranking model from version: {latest_ranker}")
-            
-            try:
-                ranking_model = await asyncio.to_thread(tf.saved_model.load, ranker_path)
-                logger.info("Ranking model loaded successfully.")
-            except Exception as e:
-                logger.error(f"Error loading Ranking model from {ranker_path}: {e}")
-
-    except Exception as e:
-         logger.error(f"Error scanning for Ranking models: {e}")
+grpc_channel = None
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global redis_client
+    global redis_client, retrieval_stub, ranking_stub, grpc_channel
     
     # Initialize Redis
     try:
@@ -102,8 +55,22 @@ async def lifespan(app: FastAPI):
         logger.warning(f"Could not connect to Redis: {e}. Caching will be disabled.")
         redis_client = None
 
-    await reload_models()
+    # Initialize gRPC Channel for TFS
+    if retrieval_stub is None:
+        try:
+            tfs_host = os.getenv("TFS_HOST", "localhost")
+            tfs_port = os.getenv("TFS_PORT", "8500")
+            grpc_channel = grpc.insecure_channel(f"{tfs_host}:{tfs_port}")
+            retrieval_stub = prediction_service_pb2_grpc.PredictionServiceStub(grpc_channel)
+            ranking_stub = prediction_service_pb2_grpc.PredictionServiceStub(grpc_channel)
+            logger.info(f"Connected to TFS gRPC at {tfs_host}:{tfs_port}")
+        except Exception as e:
+            logger.error(f"Failed to connect to TFS: {e}")
+
     yield
+    
+    if grpc_channel:
+        grpc_channel.close()
 
 app = FastAPI(title="Newsletter Recommender API", lifespan=lifespan)
 
@@ -222,17 +189,24 @@ def _fetch_user_history(user_id: str, n: int = 10):
         return history
 
 def _predict_user_embedding(inputs):
-    global user_model
-    try:
-        query_vector = user_model(inputs)
-    except Exception:
-        # Fallback to signature
-        concrete_func = user_model.signatures["serving_default"]
-        # Pass as kwargs
-        out_dict = concrete_func(**inputs)
-        query_vector = out_dict[list(out_dict.keys())[0]]
+    """Calls TFS Retrieval model via gRPC."""
+    if retrieval_stub is None:
+        raise RuntimeError("retrieval_stub is not initialized")
+        
+    request = predict_pb2.PredictRequest()
+    request.model_spec.name = 'user_tower'
+    request.model_spec.signature_name = 'serving_default'
     
-    return query_vector.numpy()[0].tolist()
+    for key, value in inputs.items():
+        request.inputs[key].CopyFrom(tf.make_tensor_proto(value))
+        
+    response = retrieval_stub.Predict(request, timeout=2.0)
+    
+    if not response.outputs:
+        raise RuntimeError("TFS returned empty outputs")
+        
+    output_key = list(response.outputs.keys())[0]
+    return tf.make_ndarray(response.outputs[output_key])[0].tolist()
 
 def _search_items(query_vector_list, limit, user_id):
     with get_db_cursor() as cursor:
@@ -275,10 +249,9 @@ def _get_trending_items(limit):
 
 def _rank_candidates(user_profile, user_history, candidates):
     """
-    Re-scores candidates using the L2 Ranking Model.
+    Re-scores candidates using the L2 Ranking Model via gRPC.
     """
-    global ranking_model
-    if not ranking_model or not candidates:
+    if not ranking_stub or not candidates:
         return candidates
 
     # Unpack User Profile
@@ -297,17 +270,17 @@ def _rank_candidates(user_profile, user_history, candidates):
     
     num_candidates = len(candidates)
     
-    # Prepare User Features (Repeated for each candidate)
+    # Prepare User Features
     inputs = {
-        "user_embedding": tf.convert_to_tensor(np.tile(user_emb, (num_candidates, 1)), dtype=tf.float32),
-        "age": tf.convert_to_tensor(np.repeat(age, num_candidates), dtype=tf.int64),
-        "gender": tf.convert_to_tensor(np.repeat(gender, num_candidates), dtype=tf.string),
-        "region": tf.convert_to_tensor(np.repeat(region, num_candidates), dtype=tf.string),
-        "visits": tf.convert_to_tensor(np.repeat(visits, num_candidates), dtype=tf.int64),
-        "pref_cat": tf.convert_to_tensor(np.repeat(pref_cat, num_candidates), dtype=tf.string),
-        "subscription": tf.convert_to_tensor(np.repeat(subscription, num_candidates), dtype=tf.string),
-        "device": tf.convert_to_tensor(np.repeat(device, num_candidates), dtype=tf.string),
-        "history": tf.convert_to_tensor(np.tile(user_history, (num_candidates, 1)), dtype=tf.string),
+        "user_embedding": np.tile(user_emb, (num_candidates, 1)).astype(np.float32),
+        "age": np.repeat(age, num_candidates).astype(np.int64),
+        "gender": np.repeat(gender, num_candidates).astype(str),
+        "region": np.repeat(region, num_candidates).astype(str),
+        "visits": np.repeat(visits, num_candidates).astype(np.int64),
+        "pref_cat": np.repeat(pref_cat, num_candidates).astype(str),
+        "subscription": np.repeat(subscription, num_candidates).astype(str),
+        "device": np.repeat(device, num_candidates).astype(str),
+        "history": np.tile(user_history, (num_candidates, 1)).astype(str),
     }
 
     item_embeddings = []
@@ -326,25 +299,31 @@ def _rank_candidates(user_profile, user_history, candidates):
         langs.append(row[4] if row[4] else "en")
         
         p_date = row[3]
-        if isinstance(p_date, datetime.datetime):
+        if isinstance(p_date, (datetime.datetime, pd.Timestamp)):
             publish_dates.append(int(p_date.timestamp()))
         else:
             publish_dates.append(0)
 
-    inputs["item_embedding"] = tf.convert_to_tensor(np.stack(item_embeddings), dtype=tf.float32)
-    inputs["category"] = tf.convert_to_tensor(categories, dtype=tf.string)
-    inputs["lang"] = tf.convert_to_tensor(langs, dtype=tf.string)
-    inputs["publish_date"] = tf.convert_to_tensor(publish_dates, dtype=tf.int64)
+    inputs["item_embedding"] = np.stack(item_embeddings).astype(np.float32)
+    inputs["category"] = np.array(categories).astype(str)
+    inputs["lang"] = np.array(langs).astype(str)
+    inputs["publish_date"] = np.array(publish_dates).astype(np.int64)
     
     try:
-        predictions = ranking_model(inputs)
+        request = predict_pb2.PredictRequest()
+        request.model_spec.name = 'ranking_model'
+        request.model_spec.signature_name = 'serving_default'
         
-        click_scores = tf.nn.sigmoid(predictions["click_logits"]).numpy().flatten()
-        read_scores = tf.nn.sigmoid(predictions["read_logits"]).numpy().flatten()
-        share_scores = tf.nn.sigmoid(predictions["share_logits"]).numpy().flatten()
+        for key, value in inputs.items():
+            request.inputs[key].CopyFrom(tf.make_tensor_proto(value))
+            
+        response = ranking_stub.Predict(request, timeout=5.0)
         
-        # Weighted Utility Scoring (Multi-Objective Optimization)
-        # Weights configurable via environment variables
+        click_scores = tf.nn.sigmoid(tf.make_ndarray(response.outputs["click_logits"])).numpy().flatten()
+        read_scores = tf.nn.sigmoid(tf.make_ndarray(response.outputs["read_logits"])).numpy().flatten()
+        share_scores = tf.nn.sigmoid(tf.make_ndarray(response.outputs["share_logits"])).numpy().flatten()
+        
+        # Weighted Utility Scoring
         W_CLICK = float(os.getenv("WEIGHT_CLICK", 0.3))
         W_READ = float(os.getenv("WEIGHT_READ", 0.4))
         W_SHARE = float(os.getenv("WEIGHT_SHARE", 0.3))
@@ -357,7 +336,7 @@ def _rank_candidates(user_profile, user_history, candidates):
                 "item_id": row[0],
                 "title": row[1],
                 "category": row[2],
-                "publish_date": row[3], 
+                "publish_date": str(row[3]), 
                 "score": float(utility_score),
                 "click_prob": float(click_scores[i]),
                 "read_prob": float(read_scores[i]),
@@ -365,7 +344,6 @@ def _rank_candidates(user_profile, user_history, candidates):
                 "retrieval_score": float(row[6]) 
             })
 
-            
         ranked_candidates.sort(key=lambda x: x["score"], reverse=True)
         return ranked_candidates
 
@@ -378,7 +356,7 @@ def _rank_candidates(user_profile, user_history, candidates):
                 "item_id": row[0],
                 "title": row[1],
                 "category": row[2],
-                "publish_date": row[3],
+                "publish_date": str(row[3]),
                 "score": float(row[6])
             })
         return fallback
@@ -468,9 +446,9 @@ def _diversify_recommendations(candidates, k):
 
 @app.get("/recommend/{user_id}", response_model=List[Recommendation])
 async def recommend(user_id: str, k: int = 10):
-    if user_model is None:
-        logger.error("Recommendation requested but model is not loaded.")
-        raise HTTPException(status_code=500, detail="Model not loaded")
+    if retrieval_stub is None:
+        logger.error("Recommendation requested but TFS connection is not established.")
+        raise HTTPException(status_code=500, detail="TFS connection error")
 
     # Check Cache
     cache_key = f"rec:{user_id}:{k}"
@@ -509,38 +487,43 @@ async def recommend(user_id: str, k: int = 10):
             subscription = subscription if subscription is not None else ""
             device = device if device is not None else ""
 
-            user_emb = np.fromstring(user_emb_str[1:-1], sep=",")
+            user_emb = np.fromstring(user_emb_str[1:-1], sep=",").astype(np.float32)
             
             inputs = {
-                "user_embedding": tf.convert_to_tensor([user_emb], dtype=tf.float32),
-                "age": tf.convert_to_tensor([age], dtype=tf.int64),
-                "gender": tf.convert_to_tensor([gender], dtype=tf.string),
-                "region": tf.convert_to_tensor([region], dtype=tf.string),
-                "visits": tf.convert_to_tensor([visits], dtype=tf.int64),
-                "pref_cat": tf.convert_to_tensor([pref_cat], dtype=tf.string),
-                "subscription": tf.convert_to_tensor([subscription], dtype=tf.string),
-                "device": tf.convert_to_tensor([device], dtype=tf.string),
-                "history": tf.convert_to_tensor([user_history], dtype=tf.string),
+                "user_id": np.array([user_id], dtype=str),
+                "user_embedding": np.expand_dims(user_emb, 0),
+                "age": np.array([age], dtype=np.int64),
+                "gender": np.array([gender], dtype=str),
+                "region": np.array([region], dtype=str),
+                "visits": np.array([visits], dtype=np.int64),
+                "pref_cat": np.array([pref_cat], dtype=str),
+                "subscription": np.array([subscription], dtype=str),
+                "device": np.array([device], dtype=str),
+                "history": np.array([user_history], dtype=str),
+                # Dummy Item Features for Retrieval Signature
+                "item_id": np.array([""], dtype=str),
+                "category": np.array([""], dtype=str),
+                "item_embedding": np.zeros((1, 384), dtype=np.float32),
+                "lang": np.array([""], dtype=str),
+                "publish_date": np.array([0], dtype=np.int64),
+                "title": np.array([""], dtype=str),
             }
             
-            # Satisfy model signature
-            for features_dict in [USER_FEATURES, ITEM_FEATURES]:
-                for key in features_dict:
-                    if key in inputs:
-                        continue
-                    if key == "item_embedding":
-                         inputs[key] = tf.zeros((1, 384), dtype=tf.float32)
-                    elif features_dict[key] == tf.string:
-                        inputs[key] = tf.constant([""], dtype=tf.string)
-                    else:
-                        inputs[key] = tf.constant([0], dtype=tf.int64)
+            required_features = {
+                "age", "category", "device", "gender", "history", "item_embedding", 
+                "lang", "pref_cat", "publish_date", "region", "subscription", 
+                "title", "user_embedding", "user_id", "visits"
+            }
+            
+            model_inputs = {k: v for k, v in inputs.items() if k in required_features}
 
-            query_vector_list = await asyncio.to_thread(_predict_user_embedding, inputs)
+            query_vector_list = await asyncio.to_thread(_predict_user_embedding, model_inputs)
             
             # 3. Retrieval Phase
             candidate_limit = k * 10
             rows = await asyncio.to_thread(_search_items, query_vector_list, candidate_limit, user_id)
             
+            # 4. Ranking Phase
             ranked_candidates = await asyncio.to_thread(_rank_candidates, user_profile, user_history, rows)
 
             # 5. Scoring Phase (Recency Boost)

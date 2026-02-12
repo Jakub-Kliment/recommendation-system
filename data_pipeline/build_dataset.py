@@ -7,6 +7,51 @@ from .load_items import load_items
 from .load_interactions import load_interactions
 from models.utils import USER_FEATURES, ITEM_FEATURES, INTERACTION_FEATURES
 
+RETRIEVAL_FEATURE_DESCRIPTION = {
+    'user_id': tf.io.FixedLenFeature([], tf.string),
+    'age': tf.io.FixedLenFeature([], tf.int64),
+    'gender': tf.io.FixedLenFeature([], tf.string),
+    'region': tf.io.FixedLenFeature([], tf.string),
+    'visits': tf.io.FixedLenFeature([], tf.int64),
+    'pref_cat': tf.io.FixedLenFeature([], tf.string),
+    'subscription': tf.io.FixedLenFeature([], tf.string),
+    'device': tf.io.FixedLenFeature([], tf.string),
+    'user_embedding': tf.io.FixedLenFeature([384], tf.float32),
+    'history': tf.io.FixedLenFeature([10], tf.string),
+    'item_id': tf.io.FixedLenFeature([], tf.string),
+    'category': tf.io.FixedLenFeature([], tf.string),
+    'title': tf.io.FixedLenFeature([], tf.string),
+    'lang': tf.io.FixedLenFeature([], tf.string),
+    'publish_date': tf.io.FixedLenFeature([], tf.int64),
+    'item_embedding': tf.io.FixedLenFeature([384], tf.float32),
+}
+
+RANKING_FEATURE_DESCRIPTION = RETRIEVAL_FEATURE_DESCRIPTION.copy()
+RANKING_FEATURE_DESCRIPTION.update({
+    'click_label': tf.io.FixedLenFeature([], tf.float32),
+    'read_label': tf.io.FixedLenFeature([], tf.float32),
+    'share_label': tf.io.FixedLenFeature([], tf.float32),
+})
+
+def _parse_retrieval_fn(example_proto):
+    """Parses a single retrieval example from TFRecord."""
+    features = tf.io.parse_single_example(example_proto, RETRIEVAL_FEATURE_DESCRIPTION)
+    label = features.pop("item_id")
+    return features, label
+
+def build_retrieval_dataset_from_tfrecords(tfrecord_path, batch_size=128, shuffle=True):
+    """
+    Production-grade dataset loader using TFRecords. 
+    Prevents OOM by streaming from disk.
+    """
+    dataset = tf.data.TFRecordDataset(tfrecord_path)
+    
+    if shuffle:
+        dataset = dataset.shuffle(10000)
+        
+    dataset = dataset.map(_parse_retrieval_fn, num_parallel_calls=tf.data.AUTOTUNE)
+    dataset = dataset.batch(batch_size).prefetch(tf.data.AUTOTUNE)
+    return dataset
 
 def build_training_dataframe():
     """Merge Users and Items onto Interactions and build sequences."""

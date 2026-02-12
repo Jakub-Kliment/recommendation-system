@@ -48,19 +48,11 @@ class RankingModel(tfrs.Model):
         }
 
     def compute_loss(self, features, training=True):
-        labels = features.pop("label") if "label" in features else features # Handle both cases
-        
-        # If labels are passed via dataset map, they might be in a separate dict
-        # but TFRS often passes them combined or as a second arg.
-        # In our build_ranking_dataset, we return (features, labels).
-        
-        # However, TFRS compute_loss signature is often (features, training) 
-        # where features is the tuple (x, y) if using fit().
         if isinstance(features, tuple):
             inputs, labels = features
         else:
             inputs = features
-            labels = features # Fallback if they are mixed
+            labels = features 
             
         predictions = self(inputs)
         
@@ -69,6 +61,6 @@ class RankingModel(tfrs.Model):
         share_loss = self.share_task(labels=labels["share_label"], predictions=predictions["share_logits"])
         
         # Combine losses (Weighted Optimization)
-        # We give more weight to click as it's the primary signal, but also value deep engagement
+        # Weights: Click (1.0), Read (1.5), Share (2.0)
         return click_loss + (1.5 * read_loss) + (2.0 * share_loss)
 

@@ -4,27 +4,31 @@ from psycopg2 import pool
 import pandas as pd
 from sqlalchemy import create_engine
 from contextlib import contextmanager
+import threading
 
 _pool = None
 _engine = None
+_pool_lock = threading.Lock()
 
 def init_db_pool():
     global _pool
     if _pool is None:
-        try:
-            _pool = psycopg2.pool.ThreadedConnectionPool(
-                minconn=1,
-                maxconn=20,
-                host=os.getenv("POSTGRES_HOST", "localhost"),
-                database=os.getenv("POSTGRES_DB"),
-                user=os.getenv("POSTGRES_USER"),
-                password=os.getenv("POSTGRES_PASSWORD"),
-                port=os.getenv("POSTGRES_PORT", "5432")
-            )
-            print("Database connection pool created.")
-        except Exception as e:
-            print(f"Error creating connection pool: {e}")
-            raise e
+        with _pool_lock:
+            if _pool is None:
+                try:
+                    _pool = psycopg2.pool.ThreadedConnectionPool(
+                        minconn=1,
+                        maxconn=20,
+                        host=os.getenv("POSTGRES_HOST", "localhost"),
+                        database=os.getenv("POSTGRES_DB"),
+                        user=os.getenv("POSTGRES_USER"),
+                        password=os.getenv("POSTGRES_PASSWORD"),
+                        port=os.getenv("POSTGRES_PORT", "5432")
+                    )
+                    print("Database connection pool created.")
+                except Exception as e:
+                    print(f"Error creating connection pool: {e}")
+                    raise e
 
 def get_engine():
     global _engine

@@ -15,36 +15,46 @@ from models.retrieval_model import RetrievalModel
 from data_pipeline.build_dataset import build_tf_dataset, build_training_dataframe
 from data_pipeline.load_items import load_items
 
+import os
+import sys
+import tensorflow as tf
+import tensorflow_recommenders as tfrs
+import numpy as np
+import json
+from dotenv import load_dotenv
+
+load_dotenv()
+
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+
+from models.user_model import UserModel
+from models.item_model import ItemModel
+from models.retrieval_model import RetrievalModel
+from data_pipeline.build_dataset import build_retrieval_dataset_from_tfrecords
+from data_pipeline.load_items import load_items
+
 def train():
-    print("Loading data...")
-    # Load raw dataframe for feature extraction
-    train_df = build_training_dataframe()
+    data_dir = os.path.join(os.path.dirname(__file__), '../data/processed')
+    metadata_path = os.path.join(data_dir, "metadata.json")
+    tfrecord_path = os.path.join(data_dir, "retrieval.tfrecord")
     
-    # Compute vocabularies for categorical features (User + Item)
-    vocabularies = {}
-    user_cat_features = ["gender", "region", "pref_cat", "subscription", "device"]
-    item_cat_features = ["category", "lang"]
+    print(f"Loading metadata from {metadata_path}...")
+    with open(metadata_path, "r") as f:
+        metadata = json.load(f)
     
-    # Add item_id to vocabularies for sequential modeling
-    vocabularies["item_id"] = train_df["item_id"].unique().tolist()
-    
-    for feature in user_cat_features + item_cat_features:
-        vocabularies[feature] = train_df[feature].unique().tolist()
-        print(f"Feature '{feature}' vocabulary size: {len(vocabularies[feature])}")
+    vocabularies = metadata["vocabularies"]
+    stats = metadata["stats"]
 
     print("Initializing User Model...")
     user_model = UserModel(vocabularies=vocabularies)
-    
-    print("Adapting numerical features...")
-    user_model.adapt_numerical_features(train_df)
+    user_model.set_stats(stats)
     
     print("Initializing Item Model...")
     item_model = ItemModel(vocabularies=vocabularies)
-    
-    print("Adapting item numerical features...")
-    item_model.adapt_numerical_features(train_df)
+    item_model.set_stats(stats)
 
-    train_ds = build_tf_dataset(batch_size=128)
+    print(f"Loading training dataset from {tfrecord_path}...")
+    train_ds = build_retrieval_dataset_from_tfrecords(tfrecord_path, batch_size=128)
 
     print("Preparing candidates...")
     items_df = load_items()
@@ -60,7 +70,12 @@ def train():
 
     if "item_embedding" in items_dict:
         items_dict["item_embedding"] = np.stack(items_dict["item_embedding"].values)
-        
+    
+    # Fill NaNs for candidates to match training data
+    for col in ["category", "lang", "title"]:
+        if col in items_dict:
+            items_dict[col] = items_dict[col].fillna("").astype(str).values
+            
     items_ds = tf.data.Dataset.from_tensor_slices(items_dict)
     
     task = tfrs.tasks.Retrieval(
@@ -76,21 +91,26 @@ def train():
     print(f"Starting training for {epochs} epochs...")
     model.fit(train_ds, epochs=epochs)
     
-    from datetime import datetime
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    
-    base_save_path = os.path.join(os.path.dirname(__file__), f'../saved_models/{timestamp}')
+    # Save to a fixed path for TFS (Version 1)
+    # In production, we'd increment version numbers
+    base_save_path = os.path.join(os.path.dirname(__file__), '../saved_models/retrieval/1')
+    if os.path.exists(base_save_path):
+        import shutil
+        shutil.rmtree(base_save_path)
     os.makedirs(base_save_path, exist_ok=True)
     
-    print(f"Saving User Tower to version {timestamp}...")
-    user_save_path = os.path.join(base_save_path, 'user_tower')
-    tf.saved_model.save(user_model, user_save_path)
+    print(f"Saving User Tower to {base_save_path}...")
+    tf.saved_model.save(user_model, base_save_path)
     
-    print(f"Saving Item Tower to version {timestamp}...")
-    item_save_path = os.path.join(base_save_path, 'item_tower')
+    # We also save item tower if needed for index updates, 
+    # but TFS only needs the user tower for the 'user_tower' model name
+    # We can save it as a separate model or version if we want to serve it too.
+    item_save_path = os.path.join(os.path.dirname(__file__), '../saved_models/item_tower/1')
+    if os.path.exists(item_save_path):
+        import shutil
+        shutil.rmtree(item_save_path)
+    os.makedirs(item_save_path, exist_ok=True)
     tf.saved_model.save(item_model, item_save_path)
-    
-    print(f"Models saved to {base_save_path}")
 
 if __name__ == "__main__":
     train()

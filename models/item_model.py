@@ -1,4 +1,5 @@
 import tensorflow as tf
+import numpy as np
 
 class ItemModel(tf.keras.Model):
     """
@@ -51,6 +52,16 @@ class ItemModel(tf.keras.Model):
         """Helper to adapt normalization layers on training data"""
         if "publish_date" in df:
             self.publish_date_normalization.adapt(df["publish_date"].values)
+
+    def set_stats(self, stats):
+        """Set normalization statistics from metadata"""
+        if "publish_date" in stats:
+            self.publish_date_normalization.build((None,))
+            self.publish_date_normalization.set_weights([
+                np.array(stats["publish_date"]["mean"], dtype=np.float32),
+                np.array(stats["publish_date"]["variance"], dtype=np.float32),
+                np.array(1, dtype=np.int64) # count
+            ])
 
     def call(self, inputs):
         # A. Categorical

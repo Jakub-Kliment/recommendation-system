@@ -1,8 +1,43 @@
 import tensorflow as tf
 import numpy as np
 import pandas as pd
-from .build_dataset import build_training_dataframe
+from .build_dataset import build_training_dataframe, RANKING_FEATURE_DESCRIPTION
 from .load_items import load_items
+
+def _parse_ranking_fn(example_proto):
+    """Parses a single ranking example from TFRecord."""
+    features = tf.io.parse_single_example(example_proto, RANKING_FEATURE_DESCRIPTION)
+    
+    labels = {
+        "click_label": features.pop("click_label"),
+        "read_label": features.pop("read_label"),
+        "share_label": features.pop("share_label"),
+    }
+    
+    # We don't need these IDs for training the model itself, 
+    # but they might be in the features if we need them for debugging.
+    # The models usually only care about embeddings and metadata.
+    if "user_id" in features:
+        features.pop("user_id")
+    if "item_id" in features:
+        features.pop("item_id")
+    if "title" in features:
+        features.pop("title")
+        
+    return features, labels
+
+def build_ranking_dataset_from_tfrecords(tfrecord_path, batch_size=128, shuffle=True):
+    """
+    Production-grade ranking dataset loader using TFRecords.
+    """
+    dataset = tf.data.TFRecordDataset(tfrecord_path)
+    
+    if shuffle:
+        dataset = dataset.shuffle(10000)
+        
+    dataset = dataset.map(_parse_ranking_fn, num_parallel_calls=tf.data.AUTOTUNE)
+    dataset = dataset.batch(batch_size).prefetch(tf.data.AUTOTUNE)
+    return dataset
 
 def build_ranking_dataset(negatives_per_positive=10, batch_size=128):
     """

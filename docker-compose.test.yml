@@ -7,9 +7,9 @@ services:
       - .:/app
     environment:
       - POSTGRES_HOST=db
-      - POSTGRES_USER=jakub
-      - POSTGRES_PASSWORD=dbmodel
-      - POSTGRES_DB=recommendation
+      - POSTGRES_USER=user
+      - POSTGRES_PASSWORD=password
+      - POSTGRES_DB=newsletter
       - REDIS_HOST=cache
     depends_on:
       - db

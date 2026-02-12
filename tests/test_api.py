@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 import sys
 import os
 import numpy as np
+import tensorflow as tf
 
 # Ensure app is in path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -37,13 +38,27 @@ def test_recommend_success(mock_get_db_cursor):
         ]
     ]
 
-    mock_model = MagicMock()
-    mock_output_tensor = MagicMock()
-    mock_output_tensor.numpy.return_value = np.zeros((1, 128), dtype=np.float32)
-    mock_model.return_value = mock_output_tensor
+    mock_retrieval_stub = MagicMock()
+    mock_response = MagicMock()
+    
+    # Mock retrieval response
+    mock_retrieval_output = np.zeros((1, 128), dtype=np.float32)
+    mock_response.outputs = {"output_0": tf.make_tensor_proto(mock_retrieval_output)}
+    mock_retrieval_stub.Predict.return_value = mock_response
 
-    with patch("app.main.user_model", mock_model):
-        response = client.get("/recommend/user_123")
+    # Mock ranking response
+    mock_ranking_stub = MagicMock()
+    mock_ranking_response = MagicMock()
+    mock_ranking_response.outputs = {
+        "click_logits": tf.make_tensor_proto(np.array([[0.5], [0.4]], dtype=np.float32)),
+        "read_logits": tf.make_tensor_proto(np.array([[0.6], [0.3]], dtype=np.float32)),
+        "share_logits": tf.make_tensor_proto(np.array([[0.1], [0.1]], dtype=np.float32)),
+    }
+    mock_ranking_stub.Predict.return_value = mock_ranking_response
+
+    with patch("app.main.retrieval_stub", mock_retrieval_stub):
+        with patch("app.main.ranking_stub", mock_ranking_stub):
+            response = client.get("/recommend/user_123")
         
     assert response.status_code == 200
     data = response.json()
@@ -69,7 +84,12 @@ def test_recommend_redis_failure(mock_redis):
     # Simulate Redis connection error
     mock_redis.get.side_effect = Exception("Redis Down")
     
-    with patch("app.main.user_model", MagicMock()):
+    mock_retrieval_stub = MagicMock()
+    mock_response = MagicMock()
+    mock_response.outputs = {"output_0": tf.make_tensor_proto(np.zeros((1, 128), dtype=np.float32))}
+    mock_retrieval_stub.Predict.return_value = mock_response
+
+    with patch("app.main.retrieval_stub", mock_retrieval_stub):
         with patch("app.main.get_db_cursor") as mock_db:
             mock_cursor = MagicMock()
             mock_db.return_value.__enter__.return_value = mock_cursor
@@ -87,12 +107,17 @@ def test_recommend_redis_failure(mock_redis):
     assert response.status_code == 200
     assert response.json()[0]["item_id"] == "item_101"
 
-@patch("app.main.ranking_model")
-def test_ranking_model_failure(mock_ranker):
+@patch("app.main.ranking_stub")
+def test_ranking_model_failure(mock_ranker_stub):
     # Simulate Ranking Model crashing
-    mock_ranker.side_effect = Exception("TensorFlow Error")
+    mock_ranker_stub.Predict.side_effect = Exception("TensorFlow Error")
     
-    with patch("app.main.user_model", MagicMock()):
+    mock_retrieval_stub = MagicMock()
+    mock_response = MagicMock()
+    mock_response.outputs = {"output_0": tf.make_tensor_proto(np.zeros((1, 128), dtype=np.float32))}
+    mock_retrieval_stub.Predict.return_value = mock_response
+
+    with patch("app.main.retrieval_stub", mock_retrieval_stub):
         with patch("app.main.get_db_cursor") as mock_db:
             mock_cursor = MagicMock()
             mock_db.return_value.__enter__.return_value = mock_cursor
@@ -122,7 +147,7 @@ def test_recommend_cold_start_fallback(mock_get_db_cursor):
         [("item_999", "Trending Item", "Viral", 500)] # trending items
     ]
     
-    with patch("app.main.user_model", MagicMock()):
+    with patch("app.main.retrieval_stub", MagicMock()):
         response = client.get("/recommend/new_user")
     
     assert response.status_code == 200
@@ -133,11 +158,11 @@ def test_recommend_cold_start_fallback(mock_get_db_cursor):
     assert data[0]["title"] == "Trending Item"
 
 def test_recommend_model_not_loaded():
-    with patch("app.main.user_model", None):
+    with patch("app.main.retrieval_stub", None):
         response = client.get("/recommend/user_123")
     
     assert response.status_code == 500
-    assert response.json()["detail"] == "Model not loaded"
+    assert response.json()["detail"] == "TFS connection error"
 
 @patch("app.main.redis_client")
 def test_recommend_cache_hit(mock_redis):
@@ -147,7 +172,7 @@ def test_recommend_cache_hit(mock_redis):
     import json
     mock_redis.get.return_value = json.dumps(cached_recs)
     
-    with patch("app.main.user_model", MagicMock()):
+    with patch("app.main.retrieval_stub", MagicMock()):
         response = client.get("/recommend/user_123")
         
     assert response.status_code == 200
@@ -174,13 +199,14 @@ def test_recommend_cache_miss_saves_to_redis(mock_redis, mock_get_db_cursor):
         [("item_101", "New Item", "Tech", None, "en", "[0.1, 0.2]", 0.95)] # candidates
     ]
     
-    mock_model = MagicMock()
-    mock_output_tensor = MagicMock()
-    mock_output_tensor.numpy.return_value = np.zeros((1, 128), dtype=np.float32)
-    mock_model.return_value = mock_output_tensor
+    mock_retrieval_stub = MagicMock()
+    mock_response = MagicMock()
+    mock_response.outputs = {"output_0": tf.make_tensor_proto(np.zeros((1, 128), dtype=np.float32))}
+    mock_retrieval_stub.Predict.return_value = mock_response
 
-    with patch("app.main.user_model", mock_model):
-        response = client.get("/recommend/user_123")
+    with patch("app.main.retrieval_stub", mock_retrieval_stub):
+        with patch("app.main.ranking_stub", MagicMock()):
+            response = client.get("/recommend/user_123")
         
     assert response.status_code == 200
     data = response.json()

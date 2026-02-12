@@ -81,43 +81,39 @@ def test_api_utility_score_calculation():
     """
     Test that the API correctly combines multiple model outputs into a utility score.
     """
-    import app.main as main_module
-    mock_model = MagicMock()
-    
-    mock_model.return_value = {
-        "click_logits": tf.constant([[0.0]]),
-        "read_logits": tf.constant([[0.0]]),
-        "share_logits": tf.constant([[0.0]]),
+    mock_retrieval_stub = MagicMock()
+    mock_ret_res = MagicMock()
+    mock_ret_res.outputs = {"output_0": tf.make_tensor_proto(np.zeros((1, 128), dtype=np.float32))}
+    mock_retrieval_stub.Predict.return_value = mock_ret_res
+
+    mock_ranking_stub = MagicMock()
+    mock_rank_res = MagicMock()
+    mock_rank_res.outputs = {
+        "click_logits": tf.make_tensor_proto(np.array([[0.0]], dtype=np.float32)),
+        "read_logits": tf.make_tensor_proto(np.array([[0.0]], dtype=np.float32)),
+        "share_logits": tf.make_tensor_proto(np.array([[0.0]], dtype=np.float32)),
     }
+    mock_ranking_stub.Predict.return_value = mock_rank_res
     
-    # Store original to restore later
-    original_ranking_model = main_module.ranking_model
-    original_user_model = main_module.user_model
-    
-    main_module.ranking_model = mock_model
-    main_module.user_model = MagicMock() 
-    
-    try:
-        with patch("app.main._fetch_user_profile") as mock_profile, \
-             patch("app.main._fetch_user_history") as mock_history, \
-             patch("app.main._search_items") as mock_search, \
-             patch("app.main.redis_client", None):
-            
-            mock_profile.return_value = (
-                "[" + ",".join(["0.1"]*384) + "]", 25, "male", "US", 10, "Tech", "free", "phone"
-            )
-            mock_history.return_value = [""] * 10
-            mock_search.return_value = [
-                ("i1", "Title 1", "Tech", None, "en", "[" + ",".join(["0.2"]*384) + "]", 0.9)
-            ]
-            
-            client = TestClient(app)
-            response = client.get("/recommend/u1?k=1")
-            assert response.status_code == 200
-            data = response.json()
-            
-            assert data[0]["score"] >= 0.5
-    finally:
-        # Restore
-        main_module.ranking_model = original_ranking_model
-        main_module.user_model = original_user_model
+    with patch("app.main.retrieval_stub", mock_retrieval_stub), \
+         patch("app.main.ranking_stub", mock_ranking_stub), \
+         patch("app.main._fetch_user_profile") as mock_profile, \
+         patch("app.main._fetch_user_history") as mock_history, \
+         patch("app.main._search_items") as mock_search, \
+         patch("app.main.redis_client", None):
+        
+        mock_profile.return_value = (
+            "[" + ",".join(["0.1"]*384) + "]", 25, "male", "US", 10, "Tech", "free", "phone"
+        )
+        mock_history.return_value = [""] * 10
+        mock_search.return_value = [
+            ("i1", "Title 1", "Tech", None, "en", "[" + ",".join(["0.2"]*384) + "]", 0.9)
+        ]
+        
+        client = TestClient(app)
+        response = client.get("/recommend/u1?k=1")
+        assert response.status_code == 200
+        data = response.json()
+        
+        # 0.0 logits -> 0.5 probs. Utility = 0.3*0.5 + 0.4*0.5 + 0.3*0.5 = 0.5
+        assert data[0]["score"] >= 0.5

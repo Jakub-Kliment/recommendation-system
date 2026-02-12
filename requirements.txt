@@ -1,5 +1,6 @@
-tensorflow==2.15.0
+tensorflow==2.15.1
 tensorflow-recommenders==0.7.3
+tensorflow-serving-api==2.15.1
 pandas
 psycopg2-binary
 sqlalchemy

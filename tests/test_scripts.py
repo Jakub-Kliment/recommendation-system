@@ -70,18 +70,17 @@ def test_index_items_model_load_fail(mock_tf_load, capsys):
 @patch("scripts.train.tf.saved_model.save")
 @patch("scripts.train.RetrievalModel")
 @patch("scripts.train.load_items")
-@patch("scripts.train.build_tf_dataset")
-@patch("scripts.train.build_training_dataframe")
-def test_train_script_flow(mock_build_df, mock_build_ds, mock_load_items, mock_retrieval_model, mock_save):
-    # 1. Mock Data Generation
-    train_df = pd.DataFrame({
-        "item_id": ["item_1"],
-        "gender": ["male"], "region": ["US"], "pref_cat": ["Tech"], 
-        "subscription": ["free"], "device": ["mobile"],
-        "category": ["Tech"], "lang": ["en"],
-        "age": [25], "visits": [10]
-    })
-    mock_build_df.return_value = train_df
+@patch("scripts.train.build_retrieval_dataset_from_tfrecords")
+@patch("builtins.open", new_callable=MagicMock)
+def test_train_script_flow(mock_open, mock_build_ds, mock_load_items, mock_retrieval_model, mock_save):
+    # 1. Mock Metadata
+    mock_file = mock_open.return_value.__enter__.return_value
+    import json
+    metadata = {
+        "vocabularies": {"gender": ["m"], "region": ["US"], "pref_cat": ["T"], "subscription": ["f"], "device": ["p"], "category": ["T"], "lang": ["e"], "item_id": ["1"]},
+        "stats": {"age": {"mean": 20, "variance": 5}, "visits": {"mean": 10, "variance": 2}, "publish_date": {"mean": 1600000000, "variance": 1000}}
+    }
+    mock_file.read.return_value = json.dumps(metadata)
     
     # Mock Datasets
     mock_train_ds = MagicMock()
@@ -105,12 +104,9 @@ def test_train_script_flow(mock_build_df, mock_build_ds, mock_load_items, mock_r
     train()
 
     # 4. Assertions
-    mock_build_df.assert_called_once()
     mock_build_ds.assert_called_once()
-
     mock_model_instance.compile.assert_called_once()
     mock_model_instance.fit.assert_called_once()
-
     assert mock_save.call_count == 2
 
 from scripts.scheduler import run_training, run_indexing

@@ -40,10 +40,14 @@ services:
       - POSTGRES_PORT=5432
       - REDIS_HOST=cache
       - REDIS_PORT=6379
+      - TFS_HOST=tfs-retrieval
+      - TFS_PORT=8500
     depends_on:
       db:
         condition: service_healthy
       cache:
+        condition: service_healthy
+      tfs-retrieval:
         condition: service_healthy
     restart: always
     networks:
@@ -103,6 +107,28 @@ services:
         limits:
           cpus: '4.0'
           memory: 4G
+
+  tfs-retrieval:
+    image: tensorflow/serving:latest
+    container_name: tfs_retrieval
+    volumes:
+      - ./saved_models:/models
+    environment:
+      - MODEL_NAME=user_tower
+      - MODEL_BASE_PATH=/models
+    command:
+      - "--model_config_file=/models/models.config"
+      - "--allow_version_labels_for_unavailable_models=true"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'cat < /dev/null > /dev/tcp/127.0.0.1/8500'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - recsys-net
+    ports:
+      - "8500:8500"
+      - "8501:8501"
 
 networks:
   recsys-net:

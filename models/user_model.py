@@ -1,4 +1,5 @@
 import tensorflow as tf
+import numpy as np
 
 class UserModel(tf.keras.Model):
     """
@@ -61,6 +62,23 @@ class UserModel(tf.keras.Model):
         """Helper to adapt normalization layers on training data"""
         self.age_normalization.adapt(df["age"].values)
         self.visits_normalization.adapt(df["visits"].values)
+
+    def set_stats(self, stats):
+        """Set normalization statistics from metadata"""
+        if "age" in stats:
+            self.age_normalization.build((None,))
+            self.age_normalization.set_weights([
+                np.array(stats["age"]["mean"], dtype=np.float32),
+                np.array(stats["age"]["variance"], dtype=np.float32),
+                np.array(1, dtype=np.int64) # count
+            ])
+        if "visits" in stats:
+            self.visits_normalization.build((None,))
+            self.visits_normalization.set_weights([
+                np.array(stats["visits"]["mean"], dtype=np.float32),
+                np.array(stats["visits"]["variance"], dtype=np.float32),
+                np.array(1, dtype=np.int64) # count
+            ])
 
     def call(self, inputs):
         # A. Process Numerical

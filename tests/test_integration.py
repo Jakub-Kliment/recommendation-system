@@ -21,17 +21,27 @@ def test_full_recommendation_flow(seed_data):
     5. Returns items sorted by similarity.
     """
     
-    # Mock the user_model
-    mock_model = MagicMock()
-    mock_output = MagicMock()
-    
+    # Mock the gRPC stubs
+    mock_retrieval_stub = MagicMock()
+    import tensorflow as tf
     vec = np.zeros((1, 128), dtype=np.float32)
     vec[0, 0] = 1.0
     
-    mock_output.numpy.return_value = vec
-    mock_model.return_value = mock_output
+    mock_ret_res = MagicMock()
+    mock_ret_res.outputs = {"output_0": tf.make_tensor_proto(vec)}
+    mock_retrieval_stub.Predict.return_value = mock_ret_res
+
+    mock_ranking_stub = MagicMock()
+    mock_rank_res = MagicMock()
+    mock_rank_res.outputs = {
+        "click_logits": tf.make_tensor_proto(np.zeros((10, 1), dtype=np.float32)),
+        "read_logits": tf.make_tensor_proto(np.zeros((10, 1), dtype=np.float32)),
+        "share_logits": tf.make_tensor_proto(np.zeros((10, 1), dtype=np.float32)),
+    }
+    mock_ranking_stub.Predict.return_value = mock_rank_res
     
-    with patch("app.main.user_model", mock_model):
+    with patch("app.main.retrieval_stub", mock_retrieval_stub), \
+         patch("app.main.ranking_stub", mock_ranking_stub):
         response = client.get("/recommend/user_9999")
         
     assert response.status_code == 200
