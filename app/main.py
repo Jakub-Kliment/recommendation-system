@@ -26,6 +26,7 @@ logger = logging.getLogger("recsys_api")
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from data_pipeline.db_connection import get_db_cursor
+from app.services.model_registry import ModelRegistryService
 
 load_dotenv()
 
@@ -37,6 +38,7 @@ class RecsysContainer:
         self.ranking_stub = None
         self.redis_client = None
         self._channel = None
+        self.registry = ModelRegistryService()
 
     def init_clients(self):
         try:
@@ -70,10 +72,16 @@ class RecsysContainer:
             history = [row[0] for row in cursor.fetchall()]
             return ([""] * (n - len(history))) + history
 
-    def predict_user_embedding(self, inputs, version_label='stable'):
+    def predict_user_embedding(self, inputs, stage='stable'):
         if self.retrieval_stub is None: raise RuntimeError("retrieval_stub is not initialized")
+        
+        # Resolve stage (stable/canary) to actual TFS version label
+        version_label = self.registry.get_active_version("user_tower", stage)
+        
         request = predict_pb2.PredictRequest()
-        request.model_spec.name = 'user_tower'; request.model_spec.version_label = version_label
+        request.model_spec.name = 'user_tower'
+        request.model_spec.version_label = version_label
+        
         for key, value in inputs.items(): request.inputs[key].CopyFrom(tf.make_tensor_proto(value))
         response = self.retrieval_stub.Predict(request, timeout=2.0)
         if not response.outputs: raise RuntimeError("TFS returned empty outputs")
@@ -99,18 +107,21 @@ class RecsysContainer:
             """, (limit,))
             return [{"item_id": r[0], "title": r[1], "category": r[2], "score": float(r[3]), "publish_date": "None"} for r in cursor.fetchall()]
 
-    def rank_candidates(self, user_profile, user_history, candidates, version_label='stable'):
+    def rank_candidates(self, user_profile, user_history, candidates, stage='stable'):
         if not candidates: return []
         
         # Fallback to returning candidates as dicts if ranking service is unavailable
         if self.ranking_stub is None:
             return [{"item_id": r[0], "title": r[1], "category": r[2], "publish_date": str(r[3]), "score": float(r[6])} for r in candidates]
 
+        # Resolve stage to TFS version
+        version_label = self.registry.get_active_version("ranking_model", stage)
+
         user_emb_str, age, gender, region, visits, pref_cat, subscription, device = user_profile
         user_emb = np.fromstring(user_emb_str[1:-1], sep=",")
         num_candidates = len(candidates)
         rank_inputs = {
-            "user_id": np.repeat(user_profile[0], 0), # Not used in model but part of schema
+            "user_id": np.repeat(user_profile[0], 0), 
             "user_embedding": np.tile(user_emb, (num_candidates, 1)).astype(np.float32),
             "age": np.repeat(age or 0, num_candidates).astype(np.int64),
             "gender": np.repeat(str(gender or ""), num_candidates).astype(str),
@@ -130,7 +141,8 @@ class RecsysContainer:
                             "lang": np.array(langs).astype(str), "publish_date": np.array(publish_dates).astype(np.int64)})
         
         request = predict_pb2.PredictRequest()
-        request.model_spec.name = 'ranking_model'; request.model_spec.version_label = version_label
+        request.model_spec.name = 'ranking_model'
+        request.model_spec.version_label = version_label
         for k, v in rank_inputs.items(): request.inputs[k].CopyFrom(tf.make_tensor_proto(v))
         
         response = self.ranking_stub.Predict(request, timeout=5.0)
@@ -151,6 +163,13 @@ class RecsysContainer:
                 INSERT INTO Interactions (user_id, item_id, interaction_type, duration, event_data, experiment_group, action_time)
                 VALUES (%s, %s, %s, make_interval(secs => %s), %s, %s, NOW())
             """, (event.user_id, event.item_id, event.interaction_type, event.duration, json.dumps(event.event_data), event.experiment_group))
+
+    def save_impression(self, user_id: str, item_ids: List[str], experiment_group: str):
+        with get_db_cursor(commit=True) as cursor:
+            cursor.execute("""
+                INSERT INTO Impressions (user_id, item_ids, experiment_group, action_time)
+                VALUES (%s, %s, %s, NOW())
+            """, (user_id, item_ids, experiment_group))
 
 container = RecsysContainer()
 def get_container(): return container
@@ -187,7 +206,10 @@ async def recommend(user_id: str, k: int = 10, background_tasks: BackgroundTasks
     if deps.retrieval_stub is None: raise HTTPException(status_code=500, detail="TFS connection error")
 
     group = _get_user_group(user_id)
-    version_label = 'stable' if group in ['control', 'shadow'] else 'canary'
+    # Map experiment group to 'stage'
+    stage = 'canary' if group == 'treatment' else 'stable' 
+    if group == 'shadow': stage = 'stable' # Shadow gets stable but triggers canary in background
+
     cache_key = f"rec:{user_id}:{k}"
     
     if deps.redis_client:
@@ -213,12 +235,19 @@ async def recommend(user_id: str, k: int = 10, background_tasks: BackgroundTasks
                 "item_id": np.array([""], dtype=str), "category": np.array([""], dtype=str), "item_embedding": np.zeros((1, 384), dtype=np.float32),
                 "lang": np.array([""], dtype=str), "publish_date": np.array([0], dtype=np.int64), "title": np.array([""], dtype=str)
             }
-            query_vector = await asyncio.to_thread(deps.predict_user_embedding, model_inputs, version_label)
+            # Pass stage (stable/canary) instead of raw version label
+            query_vector = await asyncio.to_thread(deps.predict_user_embedding, model_inputs, stage)
             rows = await asyncio.to_thread(deps.search_items, query_vector, k * 10, user_id)
-            ranked = await asyncio.to_thread(deps.rank_candidates, user_profile, user_history, rows, version_label)
+            ranked = await asyncio.to_thread(deps.rank_candidates, user_profile, user_history, rows, stage)
             recs = _diversify_recommendations(_apply_recency_boost(ranked), k)
 
         for r in recs: r["experiment_group"] = group
+        
+        # Track impressions in background
+        if background_tasks:
+            item_ids = [r["item_id"] for r in recs]
+            background_tasks.add_task(deps.save_impression, user_id, item_ids, group)
+
         if group == "shadow" and background_tasks and user_profile:
             background_tasks.add_task(_run_shadow_inference, deps, user_profile, user_history, model_inputs, rows)
         
@@ -275,7 +304,8 @@ def _diversify_recommendations(candidates, k):
 
 def _run_shadow_inference(deps, user_profile, user_history, inputs, rows):
     try:
-        deps.predict_user_embedding(inputs, version_label='canary')
-        deps.rank_candidates(user_profile, user_history, rows, version_label='canary')
+        # Shadow users always run on canary for the background comparison
+        deps.predict_user_embedding(inputs, stage='canary')
+        deps.rank_candidates(user_profile, user_history, rows, stage='canary')
     except Exception as e:
         logger.error(f"Shadow failed: {e}")

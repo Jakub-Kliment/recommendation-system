@@ -11,6 +11,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from data_pipeline.load_users import load_users
 from data_pipeline.load_items import load_items
 from data_pipeline.load_interactions import load_interactions
+from data_pipeline.data_quality import run_quality_check
 from models.utils import USER_FEATURES, ITEM_FEATURES, INTERACTION_FEATURES
 
 def _bytes_feature(value):
@@ -74,6 +75,11 @@ def create_ranking_example(row):
     return example
 
 def serialize_data():
+    print("Running data quality checks...")
+    if not run_quality_check():
+        print("Data quality checks failed. Aborting serialization.")
+        sys.exit(1)
+
     print("Loading data for serialization...")
     users = load_users()
     items = load_items()

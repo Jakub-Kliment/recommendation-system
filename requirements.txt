@@ -15,3 +15,4 @@ apscheduler
 prometheus-fastapi-instrumentator
 hypothesis
 pytest-cov
+great_expectations

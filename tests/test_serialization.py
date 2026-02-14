@@ -51,32 +51,31 @@ def test_serialize_data_full_flow(tmp_path):
     })
 
     # 2. Path overrides
-    # We need to point the output to our tmp_path
     output_dir = str(tmp_path / "data/processed")
     os.makedirs(output_dir, exist_ok=True)
+    
+    retrieval_path = str(tmp_path / "retrieval.tfrecord")
+    ranking_path = str(tmp_path / "ranking.tfrecord")
+    metadata_path = str(tmp_path / "metadata.json")
+
+    # Save original join to avoid recursion
+    original_join = os.path.join
+    def side_effect_join(a, b):
+        if b == "metadata.json": return metadata_path
+        if b == "retrieval.tfrecord": return retrieval_path
+        if b == "ranking.tfrecord": return ranking_path
+        return original_join(a, b)
 
     with patch("data_pipeline.serialize_tfrecords.load_users", return_value=mock_users), \
          patch("data_pipeline.serialize_tfrecords.load_items", return_value=mock_items), \
          patch("data_pipeline.serialize_tfrecords.load_interactions", return_value=mock_interactions), \
-         patch("os.path.join", side_effect=lambda *args: output_dir if "data/processed" in str(args) else os.path.join(*args)):
+         patch("data_pipeline.data_quality.load_users", return_value=mock_users), \
+         patch("data_pipeline.data_quality.load_items", return_value=mock_items), \
+         patch("data_pipeline.data_quality.load_interactions", return_value=mock_interactions), \
+         patch("os.path.join", side_effect=side_effect_join):
         
-        # We need a more targeted patch for the output path in serialize_data
-        # but let's try simple first if we can mock the dir creation
         with patch("data_pipeline.serialize_tfrecords.os.makedirs"):
-             # We actually want it to write to tmp_path, so let's mock the final paths
-             retrieval_path = str(tmp_path / "retrieval.tfrecord")
-             ranking_path = str(tmp_path / "ranking.tfrecord")
-             metadata_path = str(tmp_path / "metadata.json")
-             
-             with patch("data_pipeline.serialize_tfrecords.os.path.join") as mock_path:
-                 mock_path.side_effect = [
-                     "/unused", # output_dir join
-                     metadata_path,
-                     retrieval_path,
-                     ranking_path
-                 ]
-                 
-                 serialize_data()
+             serialize_data()
 
     # 3. Assertions
     assert os.path.exists(metadata_path)

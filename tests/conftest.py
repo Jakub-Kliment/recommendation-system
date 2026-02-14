@@ -4,18 +4,20 @@ import os
 import numpy as np
 from unittest.mock import MagicMock
 from app.main import app, get_container, RecsysContainer
+from app.services.model_registry import ModelRegistryService
 
 @pytest.fixture(autouse=True)
 def mock_recsys_container():
     """
     Automatically mock the RecsysContainer for all tests.
     """
-    mock_container = MagicMock(spec=RecsysContainer)
+    mock_container = MagicMock()
     
     # Mock external clients
     mock_container.retrieval_stub = MagicMock()
     mock_container.ranking_stub = MagicMock()
     mock_container.redis_client = None
+    mock_container.registry = MagicMock(spec=ModelRegistryService)
     
     # Mock logic methods with correct signatures
     mock_container.fetch_user_profile.return_value = None

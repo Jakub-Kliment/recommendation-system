@@ -62,8 +62,20 @@ CREATE TABLE IF NOT EXISTS Interactions (
     action_time TIMESTAMP DEFAULT NOW(),
     duration INTERVAL,
     event_data JSONB,
+    experiment_group VARCHAR(20) DEFAULT 'control',
     interaction_embedding vector(384)
 );
+
+CREATE TABLE IF NOT EXISTS Impressions (
+    impression_id SERIAL PRIMARY KEY,
+    user_id VARCHAR(255) REFERENCES Users(user_id) ON DELETE CASCADE,
+    item_ids VARCHAR(255)[] NOT NULL, -- Array of items shown
+    action_time TIMESTAMP DEFAULT NOW(),
+    experiment_group VARCHAR(20) DEFAULT 'control'
+);
+
+CREATE INDEX idx_impressions_action_time ON Impressions(action_time DESC);
+CREATE INDEX idx_impressions_experiment_group ON Impressions(experiment_group);
 
 CREATE INDEX idx_users_embedding_hnsw ON Users USING hnsw (user_embedding vector_l2_ops) WITH (m = 16, ef_construction = 64);
 CREATE INDEX idx_items_embedding_hnsw ON Items USING hnsw (item_embedding vector_l2_ops) WITH (m = 16, ef_construction = 64);

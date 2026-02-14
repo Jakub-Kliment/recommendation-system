@@ -70,5 +70,5 @@ def test_shadow_inference_logic():
     mock_deps = MagicMock()
     _run_shadow_inference(mock_deps, [], [], {}, [])
     
-    mock_deps.predict_user_embedding.assert_called_with({}, version_label='canary')
-    mock_deps.rank_candidates.assert_called_with([], [], [], version_label='canary')
+    mock_deps.predict_user_embedding.assert_called_with({}, stage='canary')
+    mock_deps.rank_candidates.assert_called_with([], [], [], stage='canary')
