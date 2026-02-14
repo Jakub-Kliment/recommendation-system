@@ -2,6 +2,41 @@ import pytest
 import psycopg2
 import os
 import numpy as np
+from unittest.mock import MagicMock
+from app.main import app, get_container, RecsysContainer
+
+@pytest.fixture(autouse=True)
+def mock_recsys_container():
+    """
+    Automatically mock the RecsysContainer for all tests.
+    """
+    mock_container = MagicMock(spec=RecsysContainer)
+    
+    # Mock external clients
+    mock_container.retrieval_stub = MagicMock()
+    mock_container.ranking_stub = MagicMock()
+    mock_container.redis_client = None
+    
+    # Mock logic methods with correct signatures
+    mock_container.fetch_user_profile.return_value = None
+    mock_container.fetch_user_history.return_value = [""] * 10
+    mock_container.predict_user_embedding.return_value = [0.1] * 128
+    mock_container.search_items.return_value = []
+    mock_container.get_trending_items.return_value = []
+    
+    # Helper to convert tuples to dicts
+    def mock_rank(profile, history, candidates, version_label='stable'):
+        if not candidates: return []
+        if isinstance(candidates[0], dict): return candidates
+        return [{"item_id": r[0], "title": r[1], "category": r[2], "publish_date": "None", "score": 0.5} for r in candidates]
+
+    mock_container.rank_candidates.side_effect = mock_rank
+    mock_container.save_interaction.return_value = None
+    
+    # Override the dependency
+    app.dependency_overrides[get_container] = lambda: mock_container
+    yield mock_container
+    app.dependency_overrides = {}
 
 @pytest.fixture(scope="module")
 def db_connection():

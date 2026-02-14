@@ -29,13 +29,13 @@ def _bytes_feature(value):
 def _float_feature(value):
     """Returns a float_list from a float / double."""
     if isinstance(value, (np.ndarray, list)):
-        return tf.train.Feature(float_list=tf.train.FloatList(value=value.flatten()))
+        return tf.train.Feature(float_list=tf.train.FloatList(value=np.array(value).flatten()))
     return tf.train.Feature(float_list=tf.train.FloatList(value=[value]))
 
 def _int64_feature(value):
     """Returns an int64_list from a bool / enum / int / uint."""
     if isinstance(value, (np.ndarray, list)):
-        return tf.train.Feature(int64_list=tf.train.Int64List(value=value.flatten()))
+        return tf.train.Feature(int64_list=tf.train.Int64List(value=np.array(value).flatten()))
     return tf.train.Feature(int64_list=tf.train.Int64List(value=[value]))
 
 def create_retrieval_example(row):

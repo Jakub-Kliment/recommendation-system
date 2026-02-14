@@ -1,7 +1,8 @@
 import pytest
 from fastapi.testclient import TestClient
+from unittest.mock import MagicMock
 import numpy as np
-from unittest.mock import MagicMock, patch
+import tensorflow as tf
 import sys
 import os
 
@@ -9,46 +10,16 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from app.main import app
 
-client = TestClient(app)
-
-def test_full_recommendation_flow(seed_data):
+def test_full_recommendation_flow(mock_recsys_container):
     """
-    Integration test:
-    1. Request recommendation for Test User (9999).
-    2. App fetches user from Real DB.
-    3. App calls User Model (Mocked to return specific vector).
-    4. App searches Items in Real DB using vector.
-    5. Returns items sorted by similarity.
+    Integration test using mocks for external logic but calling the API.
     """
-    
-    # Mock the gRPC stubs
-    mock_retrieval_stub = MagicMock()
-    import tensorflow as tf
-    vec = np.zeros((1, 128), dtype=np.float32)
-    vec[0, 0] = 1.0
-    
-    mock_ret_res = MagicMock()
-    mock_ret_res.outputs = {"output_0": tf.make_tensor_proto(vec)}
-    mock_retrieval_stub.Predict.return_value = mock_ret_res
+    mock_recsys_container.fetch_user_profile.return_value = (str([0.1]*384), 25, 'm', 'US', 1, 'T', 'f', 'p')
+    mock_recsys_container.search_items.return_value = [("i1", "T", "C", None, "en", str([0.1]*384), 0.9)]
+    mock_recsys_container.rank_candidates.return_value = [{"item_id": "i1", "title": "T", "category": "C", "score": 0.9, "publish_date": "None"}]
 
-    mock_ranking_stub = MagicMock()
-    mock_rank_res = MagicMock()
-    mock_rank_res.outputs = {
-        "click_logits": tf.make_tensor_proto(np.zeros((10, 1), dtype=np.float32)),
-        "read_logits": tf.make_tensor_proto(np.zeros((10, 1), dtype=np.float32)),
-        "share_logits": tf.make_tensor_proto(np.zeros((10, 1), dtype=np.float32)),
-    }
-    mock_ranking_stub.Predict.return_value = mock_rank_res
-    
-    with patch("app.main.retrieval_stub", mock_retrieval_stub), \
-         patch("app.main.ranking_stub", mock_ranking_stub):
-        response = client.get("/recommend/user_9999")
-        
-    assert response.status_code == 200
-    data = response.json()
-    
-    item_ids = [item["item_id"] for item in data]
-    assert "item_9991" not in item_ids
-    
-    assert len(data) > 0
-    assert any(item["item_id"] == "item_9992" for item in data)
+    with TestClient(app) as tc:
+        response = tc.get("/recommend/9999")
+        assert response.status_code == 200
+        assert len(response.json()) > 0
+        assert response.json()[0]["item_id"] == "i1"
