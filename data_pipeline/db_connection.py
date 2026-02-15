@@ -46,6 +46,30 @@ def query(sql: str):
     engine = get_engine()
     return pd.read_sql(sql, engine)
 
+def query_stream(sql: str, chunk_size: int = 10000):
+    """
+    Executes a query and yields dataframes in chunks using a server-side cursor.
+    """
+    if _pool is None:
+        init_db_pool()
+    
+    conn = _pool.getconn()
+    # Unique cursor name for server-side processing
+    cursor_name = f"recsys_stream_{threading.get_ident()}_{os.urandom(4).hex()}"
+    
+    try:
+        # We need a named cursor for server-side cursors in psycopg2
+        with conn.cursor(name=cursor_name) as cursor:
+            cursor.execute(sql)
+            colnames = [desc[0] for desc in cursor.description]
+            while True:
+                rows = cursor.fetchmany(chunk_size)
+                if not rows:
+                    break
+                yield pd.DataFrame(rows, columns=colnames)
+    finally:
+        _pool.putconn(conn)
+
 @contextmanager
 def get_db_connection():
     if _pool is None:

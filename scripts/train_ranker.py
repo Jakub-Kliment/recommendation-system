@@ -59,8 +59,19 @@ def train_ranker():
     test_ds = ds_unbatched.enumerate().filter(lambda x, y: x % 5 == 0).map(lambda x, y: y).batch(128)
     train_ds = ds_unbatched.enumerate().filter(lambda x, y: x % 5 != 0).map(lambda x, y: y).batch(128)
 
-    model = RankingModel(user_model, item_model)
-    model.compile(optimizer=tf.keras.optimizers.Adagrad(learning_rate=0.001))
+    # --- DISTRIBUTED TRAINING ---
+    strategy = tf.distribute.get_strategy()
+    if len(tf.config.list_physical_devices('GPU')) > 1:
+        print(f"Detected {len(tf.config.list_physical_devices('GPU'))} GPUs. Using MirroredStrategy.")
+        strategy = tf.distribute.MirroredStrategy()
+    elif len(tf.config.list_physical_devices('GPU')) == 1:
+        print("Detected 1 GPU. Using default strategy.")
+    else:
+        print("No GPU detected. Using CPU strategy.")
+
+    with strategy.scope():
+        model = RankingModel(user_model, item_model)
+        model.compile(optimizer=tf.keras.optimizers.Adagrad(learning_rate=0.001))
 
     epochs = int(os.getenv("RANKING_EPOCHS", 5))
     print(f"Starting Ranking Training for {epochs} epochs...")

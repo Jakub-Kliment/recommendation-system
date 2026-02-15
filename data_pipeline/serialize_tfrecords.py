@@ -12,6 +12,7 @@ from data_pipeline.load_users import load_users
 from data_pipeline.load_items import load_items
 from data_pipeline.load_interactions import load_interactions
 from data_pipeline.data_quality import run_quality_check
+from data_pipeline.db_connection import query, query_stream, get_db_cursor
 from models.utils import USER_FEATURES, ITEM_FEATURES, INTERACTION_FEATURES
 
 def _bytes_feature(value):
@@ -80,154 +81,161 @@ def serialize_data():
         print("Data quality checks failed. Aborting serialization.")
         sys.exit(1)
 
-    print("Loading data for serialization...")
-    users = load_users()
-    items = load_items()
-    interactions = load_interactions()
-
-    # Data Cleaning and Preparation
-    interactions = interactions.sort_values(["user_id", "action_time"])
-
-    def _generate_history_series(item_ids_series, n=10):
-        item_ids = item_ids_series.tolist()
-        history_list = []
-        for i in range(len(item_ids)):
-            h = item_ids[max(0, i-n):i]
-            h = ([""] * (n - len(h))) + h
-            history_list.append(h)
-        return history_list
-
-    print("Generating user history sequences...")
-    interactions["history"] = interactions.groupby("user_id")["item_id"].transform(lambda x: _generate_history_series(x))
-
-    # Convert timestamps
-    datetime_cols = ["created_at", "last_visit", "publish_date", "last_modification", "action_time"]
-    for df_tmp in [users, items, interactions]:
-        for col in datetime_cols:
-            if col in df_tmp.columns:
-                if pd.api.types.is_datetime64_any_dtype(df_tmp[col]):
-                    df_tmp[col] = df_tmp[col].astype("int64") // 10**9
-                else:
-                    df_tmp[col] = pd.to_numeric(df_tmp[col], errors='coerce').fillna(0).astype("int64")
-
-    # Merge
-    df = interactions.merge(users, on="user_id", how="inner")
-    df = df.merge(items, on="item_id", how="inner")
-
-    df = df.dropna(subset=["user_embedding", "item_embedding"])
-    
-    # Fill NaNs
-    str_cols = ["gender", "region", "pref_cat", "subscription", "device", "category", "lang", "title"]
-    for c in str_cols:
-        if c in df.columns:
-            df[c] = df[c].fillna("").astype(str)
-            
-    int_cols = ["age", "visits"]
-    for c in int_cols:
-        if c in df.columns:
-            df[c] = pd.to_numeric(df[c], errors='coerce').fillna(0).astype("int64")
-
-    # --- METADATA EXTRACTION ---
-    print("Extracting metadata...")
-    metadata = {
-        "vocabularies": {},
-        "stats": {}
-    }
-    
-    # Vocabularies
-    cat_features = ["gender", "region", "pref_cat", "subscription", "device", "category", "lang", "item_id"]
-    for feature in cat_features:
-        if feature in df.columns:
-            metadata["vocabularies"][feature] = df[feature].unique().tolist()
-        elif feature in items.columns:
-             metadata["vocabularies"][feature] = items[feature].unique().tolist()
-
-    # Stats for Normalization
-    for col in ["age", "visits", "publish_date"]:
-        if col in df.columns:
-            metadata["stats"][col] = {
-                "mean": float(df[col].mean()),
-                "variance": float(df[col].var())
-            }
-
     output_dir = os.path.join(os.path.dirname(__file__), '../data/processed')
     os.makedirs(output_dir, exist_ok=True)
+
+    # --- 1. SQL-BASED METADATA EXTRACTION ---
+    print("Extracting metadata via SQL...")
+    metadata = {"vocabularies": {}, "stats": {}}
     
+    with get_db_cursor() as cursor:
+        # Vocabularies
+        cat_features = ["gender", "region", "pref_cat", "subscription", "device"]
+        for feat in cat_features:
+            cursor.execute(f"SELECT DISTINCT {feat}::text FROM Users WHERE {feat} IS NOT NULL")
+            metadata["vocabularies"][feat] = [r[0] for r in cursor.fetchall()]
+        
+        cursor.execute("SELECT DISTINCT category FROM Items")
+        metadata["vocabularies"]["category"] = [r[0] for r in cursor.fetchall()]
+        
+        cursor.execute("SELECT DISTINCT lang FROM Items")
+        metadata["vocabularies"]["lang"] = [r[0] for r in cursor.fetchall()]
+        
+        cursor.execute("SELECT DISTINCT item_id FROM Items")
+        metadata["vocabularies"]["item_id"] = [r[0] for r in cursor.fetchall()]
+        all_item_ids = np.array(metadata["vocabularies"]["item_id"])
+
+        # Stats
+        for col in ["age", "visits"]:
+            cursor.execute(f"SELECT AVG({col}), VARIANCE({col}) FROM Users")
+            avg, var = cursor.fetchone()
+            metadata["stats"][col] = {"mean": float(avg or 0), "variance": float(var or 0)}
+            
+        cursor.execute("SELECT AVG(EXTRACT(EPOCH FROM publish_date)), VARIANCE(EXTRACT(EPOCH FROM publish_date)) FROM Items")
+        avg, var = cursor.fetchone()
+        metadata["stats"]["publish_date"] = {"mean": float(avg or 0), "variance": float(var or 0)}
+
     metadata_path = os.path.join(output_dir, "metadata.json")
     with open(metadata_path, "w") as f:
         json.dump(metadata, f)
     print(f"Metadata saved to {metadata_path}")
 
-    # --- 1. Retrieval TFRecords (Positives Only) ---
-    print("Writing Retrieval TFRecords...")
+    # Load items for negative sampling features (fits in memory for now)
+    print("Loading items for negative sampling...")
+    items_df = load_items()
+    items_map = items_df.set_index("item_id").to_dict('index')
+    # Convert item_embeddings in map
+    for item_id in items_map:
+        it = items_map[item_id]
+        if isinstance(it["publish_date"], pd.Timestamp):
+            it["publish_date"] = it["publish_date"].timestamp()
+        else:
+            it["publish_date"] = pd.to_numeric(it["publish_date"], errors='coerce') or 0
+
+    # Group item IDs by category for Hard Negative Mining
+    print("Grouping items by category for hard negative mining...")
+    items_by_cat = {}
+    for item_id, it in items_map.items():
+        cat = it["category"]
+        if cat not in items_by_cat:
+            items_by_cat[cat] = []
+        items_by_cat[cat].append(item_id)
+    # Convert to numpy arrays for faster sampling
+    for cat in items_by_cat:
+        items_by_cat[cat] = np.array(items_by_cat[cat])
+
+    # --- 2. STREAMED PROCESSING ---
+    print("Starting streamed serialization...")
+    
+    sql_merged = """
+        SELECT 
+            i.user_id, i.item_id, i.interaction_type,
+            EXTRACT(EPOCH FROM i.action_time)::int as action_time,
+            u.age, u.gender::text, u.region, u.visits, u.pref_cat, u.subscription::text, u.device::text,
+            u.user_embedding::text,
+            it.category, it.lang, it.title,
+            EXTRACT(EPOCH FROM it.publish_date)::int as publish_date,
+            it.item_embedding::text
+        FROM Interactions i
+        JOIN Users u ON i.user_id = u.user_id
+        JOIN Items it ON i.item_id = it.item_id
+        ORDER BY i.user_id, i.action_time
+    """
+
     retrieval_path = os.path.join(output_dir, "retrieval.tfrecord")
-    with tf.io.TFRecordWriter(retrieval_path) as writer:
-        for _, row in df.iterrows():
-            example = create_retrieval_example(row)
-            writer.write(example.SerializeToString())
-    print(f"Retrieval TFRecords saved to {retrieval_path}")
-
-    # --- 2. Ranking TFRecords (Positives + Negatives) ---
-    print("Preparing Ranking data with negative sampling...")
-    df_pos = df.copy()
-    df_pos["click_label"] = 1.0
-    df_pos["read_label"] = df_pos["interaction_type"].apply(
-        lambda x: 1.0 if x in ["read", "like", "comment", "donate"] else 0.0
-    )
-    df_pos["share_label"] = df_pos["interaction_type"].apply(
-        lambda x: 1.0 if x == "share" else 0.0
-    )
-
-    all_item_ids = items["item_id"].unique()
-    negatives_per_positive = 5
-    
-    users_list = df_pos["user_id"].values
-    num_negatives = len(df_pos) * negatives_per_positive
-    sampled_item_ids = np.random.choice(all_item_ids, size=num_negatives)
-    users_repeated = np.repeat(users_list, negatives_per_positive)
-    
-    df_neg = pd.DataFrame({
-        "user_id": users_repeated,
-        "item_id": sampled_item_ids,
-        "click_label": 0.0,
-        "read_label": 0.0,
-        "share_label": 0.0
-    })
-    
-    # Filter negatives
-    df_neg = df_neg.merge(
-        df_pos[["user_id", "item_id"]], 
-        on=["user_id", "item_id"], 
-        how="left", 
-        indicator=True
-    )
-    df_neg = df_neg[df_neg["_merge"] == "left_only"].drop(columns=["_merge"])
-    
-    # Add features to negatives
-    user_features_cols = ["user_id", "age", "gender", "region", "visits", "pref_cat", "subscription", "device", "user_embedding", "history"]
-    df_users_unique = df[user_features_cols].drop_duplicates("user_id")
-    
-    item_features_cols = ["item_id", "category", "lang", "title", "publish_date", "item_embedding"]
-    df_items_all = items[item_features_cols]
-    
-    df_neg = df_neg.merge(df_users_unique, on="user_id", how="left")
-    df_neg = df_neg.merge(df_items_all, on="item_id", how="left")
-    df_neg = df_neg.dropna()
-
-    # Combine and Shuffle
-    df_ranking = pd.concat([df_pos, df_neg], axis=0, ignore_index=True)
-    df_ranking = df_ranking.sample(frac=1).reset_index(drop=True)
-
-    print("Writing Ranking TFRecords...")
     ranking_path = os.path.join(output_dir, "ranking.tfrecord")
-    with tf.io.TFRecordWriter(ranking_path) as writer:
-        for _, row in df_ranking.iterrows():
-            example = create_ranking_example(row)
-            writer.write(example.SerializeToString())
-    print(f"Ranking TFRecords saved to {ranking_path}")
+    
+    history_tracker = {} # user_id -> list of last 10 item_ids
+    negatives_per_positive = 5
+    hard_negative_ratio = 0.4 # 40% same-category, 60% random
 
-if __name__ == "__main__":
-    serialize_data()
+    with tf.io.TFRecordWriter(retrieval_path) as ret_writer, \
+         tf.io.TFRecordWriter(ranking_path) as rank_writer:
+        
+        for chunk in query_stream(sql_merged, chunk_size=5000):
+            # Process Embeddings
+            chunk["user_embedding"] = chunk["user_embedding"].apply(
+                lambda x: np.fromstring(x[1:-1], sep=",") if x else np.zeros(128)
+            )
+            chunk["item_embedding"] = chunk["item_embedding"].apply(
+                lambda x: np.fromstring(x[1:-1], sep=",") if x else np.zeros(384)
+            )
+            
+            for _, row in chunk.iterrows():
+                uid = row["user_id"]
+                if uid not in history_tracker:
+                    history_tracker[uid] = []
+                
+                # Current history (before this interaction)
+                hist = history_tracker[uid][-10:]
+                row["history"] = ([""] * (10 - len(hist))) + hist
+                
+                # Update tracker
+                history_tracker[uid].append(row["item_id"])
+                if len(history_tracker[uid]) > 20: 
+                    history_tracker[uid] = history_tracker[uid][-10:]
+
+                # Write Retrieval
+                ret_writer.write(create_retrieval_example(row).SerializeToString())
+                
+                # Write Ranking (Positive)
+                row_rank = row.copy()
+                row_rank["click_label"] = 1.0
+                row_rank["read_label"] = 1.0 if row["interaction_type"] in ["read", "like", "comment", "donate"] else 0.0
+                row_rank["share_label"] = 1.0 if row["interaction_type"] == "share" else 0.0
+                rank_writer.write(create_ranking_example(row_rank).SerializeToString())
+                
+                # Negative Sampling
+                num_hard = int(negatives_per_positive * hard_negative_ratio)
+                num_rand = negatives_per_positive - num_hard
+                
+                neg_pool = []
+                
+                # 1. Hard Negatives (Same Category)
+                cat = row["category"]
+                if cat in items_by_cat and len(items_by_cat[cat]) > 1:
+                    hard_negs = np.random.choice(items_by_cat[cat], size=num_hard)
+                    neg_pool.extend(hard_negs)
+                else:
+                    # Fallback to random if category is tiny
+                    num_rand += num_hard
+                
+                # 2. Random Negatives
+                rand_negs = np.random.choice(all_item_ids, size=num_rand)
+                neg_pool.extend(rand_negs)
+
+                for neg_item_id in neg_pool:
+                    if neg_item_id != row["item_id"] and neg_item_id in items_map:
+                        neg_row = row.copy()
+                        neg_row.update(items_map[neg_item_id])
+                        neg_row["item_id"] = neg_item_id
+                        neg_row["click_label"] = 0.0
+                        neg_row["read_label"] = 0.0
+                        neg_row["share_label"] = 0.0
+                        rank_writer.write(create_ranking_example(neg_row).SerializeToString())
+
+                        
+    print(f"Streamed serialization complete. Files saved to {output_dir}")
 
 if __name__ == "__main__":
     serialize_data()

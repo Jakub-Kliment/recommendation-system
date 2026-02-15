@@ -84,8 +84,19 @@ def train():
         )
     )
 
-    model = RetrievalModel(user_model, item_model, task)
-    model.compile(optimizer=tf.keras.optimizers.Adagrad(learning_rate=0.01))
+    # --- DISTRIBUTED TRAINING ---
+    strategy = tf.distribute.get_strategy()
+    if len(tf.config.list_physical_devices('GPU')) > 1:
+        print(f"Detected {len(tf.config.list_physical_devices('GPU'))} GPUs. Using MirroredStrategy.")
+        strategy = tf.distribute.MirroredStrategy()
+    elif len(tf.config.list_physical_devices('GPU')) == 1:
+        print("Detected 1 GPU. Using default strategy.")
+    else:
+        print("No GPU detected. Using CPU strategy.")
+
+    with strategy.scope():
+        model = RetrievalModel(user_model, item_model, task)
+        model.compile(optimizer=tf.keras.optimizers.Adagrad(learning_rate=0.01))
 
     epochs = int(os.getenv("RETRIEVAL_EPOCHS", 3))
     print(f"Starting training for {epochs} epochs...")
