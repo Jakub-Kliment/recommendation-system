@@ -57,6 +57,7 @@ def create_retrieval_example(row):
 
     # Item Features
     feature['item_id'] = _bytes_feature(row['item_id'])
+    feature['action_time'] = _int64_feature(int(row['action_time']))
     feature['category'] = _bytes_feature(str(row['category']))
     feature['title'] = _bytes_feature(str(row['title']))
     feature['lang'] = _bytes_feature(str(row['lang']))
@@ -111,9 +112,18 @@ def serialize_data():
             avg, var = cursor.fetchone()
             metadata["stats"][col] = {"mean": float(avg or 0), "variance": float(var or 0)}
             
-        cursor.execute("SELECT AVG(EXTRACT(EPOCH FROM publish_date)), VARIANCE(EXTRACT(EPOCH FROM publish_date)) FROM Items")
+        # Logarithmic Freshness Stats (based on Interactions to capture distribution at event time)
+        # log1p( (action_time - publish_date) / 3600 )
+        sql_freshness = """
+            SELECT 
+                AVG(LN(1 + GREATEST(0, EXTRACT(EPOCH FROM (i.action_time - it.publish_date)) / 3600))),
+                VARIANCE(LN(1 + GREATEST(0, EXTRACT(EPOCH FROM (i.action_time - it.publish_date)) / 3600)))
+            FROM Interactions i
+            JOIN Items it ON i.item_id = it.item_id
+        """
+        cursor.execute(sql_freshness)
         avg, var = cursor.fetchone()
-        metadata["stats"]["publish_date"] = {"mean": float(avg or 0), "variance": float(var or 0)}
+        metadata["stats"]["freshness"] = {"mean": float(avg or 0), "variance": float(var or 0)}
 
     metadata_path = os.path.join(output_dir, "metadata.json")
     with open(metadata_path, "w") as f:

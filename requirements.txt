@@ -16,3 +16,6 @@ prometheus-fastapi-instrumentator
 hypothesis
 pytest-cov
 great_expectations
+sentence-transformers
+transformers
+torch

@@ -19,6 +19,7 @@ RETRIEVAL_FEATURE_DESCRIPTION = {
     'user_embedding': tf.io.FixedLenFeature([384], tf.float32),
     'history': tf.io.FixedLenFeature([10], tf.string),
     'item_id': tf.io.FixedLenFeature([], tf.string),
+    'action_time': tf.io.FixedLenFeature([], tf.int64),
     'category': tf.io.FixedLenFeature([], tf.string),
     'title': tf.io.FixedLenFeature([], tf.string),
     'lang': tf.io.FixedLenFeature([], tf.string),

@@ -69,6 +69,7 @@ def index_items():
         input_lang = tf.convert_to_tensor(batch_langs, dtype=tf.string)
         input_title = tf.convert_to_tensor(batch_titles, dtype=tf.string)
         input_pub = tf.convert_to_tensor(batch_pub, dtype=tf.int64)
+        input_now = tf.cast(tf.repeat(tf.timestamp(), len(batch_ids)), tf.int64)
         
         inputs = {
             "item_id": input_id,
@@ -76,7 +77,8 @@ def index_items():
             "category": input_cat,
             "lang": input_lang,
             "title": input_title,
-            "publish_date": input_pub
+            "publish_date": input_pub,
+            "action_time": input_now
         }
         
         try:

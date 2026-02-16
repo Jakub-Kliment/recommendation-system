@@ -28,8 +28,10 @@ class ItemModel(tf.keras.Model):
                 output_dim=32 # Increased dimension
             )
 
-        # 2. Numerical (Temporal)
-        self.publish_date_normalization = tf.keras.layers.Normalization(axis=None)
+        # 2. Numerical (Temporal) - Logarithmic Freshness
+        # We transform publish_date into 'age' in seconds, then log-scale it.
+        # This normalization layer will handle the log-transformed values.
+        self.freshness_normalization = tf.keras.layers.Normalization(axis=None)
 
         # 3. Dense Tower (ResNet-like)
         # Projection layer to get to hidden dimension
@@ -55,11 +57,11 @@ class ItemModel(tf.keras.Model):
 
     def set_stats(self, stats):
         """Set normalization statistics from metadata"""
-        if "publish_date" in stats:
-            self.publish_date_normalization.build((None,))
-            self.publish_date_normalization.set_weights([
-                np.array(stats["publish_date"]["mean"], dtype=np.float32),
-                np.array(stats["publish_date"]["variance"], dtype=np.float32),
+        if "freshness" in stats:
+            self.freshness_normalization.build((None,))
+            self.freshness_normalization.set_weights([
+                np.array(stats["freshness"]["mean"], dtype=np.float32),
+                np.array(stats["freshness"]["variance"], dtype=np.float32),
                 np.array(1, dtype=np.int64) # count
             ])
 
@@ -71,16 +73,22 @@ class ItemModel(tf.keras.Model):
             emb = self.embeddings[feature](idx)
             cat_embeddings.append(emb)
             
-        # B. Numerical (Temporal)
-        # Ensure input is 2D
+        # B. Numerical (Temporal) - Logarithmic Freshness
+        # current_time is passed in features during training/inference
+        # age = max(0, current_time - publish_date)
+        # freshness = log(1 + age / 3600)  # scale by hour
         pub_date = tf.cast(inputs["publish_date"], tf.float32)
-        pub_date_feat = tf.reshape(self.publish_date_normalization(pub_date), (-1, 1))
+        curr_time = tf.cast(inputs.get("action_time", tf.timestamp()), tf.float32)
+        
+        age_hours = (curr_time - pub_date) / 3600.0
+        freshness = tf.math.log1p(tf.maximum(0.0, age_hours))
+        freshness_feat = tf.reshape(self.freshness_normalization(freshness), (-1, 1))
             
         # C. Raw Content Embedding
         raw_embedding = inputs["item_embedding"]
         
         # D. Concatenate
-        concat_inputs = tf.concat(cat_embeddings + [pub_date_feat, raw_embedding], axis=1)
+        concat_inputs = tf.concat(cat_embeddings + [freshness_feat, raw_embedding], axis=1)
         
         # E. Dense Tower with Residuals
         x = self.projection(concat_inputs)
