@@ -60,16 +60,53 @@ class RecsysContainer:
         if self._channel: self._channel.close()
 
     # --- Data & Model Methods (Injectable) ---
-
     def fetch_user_profile(self, user_id: str):
+        # 1. Try Redis Feature Store first
+        if self.redis_client:
+            try:
+                profile_json = self.redis_client.get(f"user:profile:{user_id}")
+                if profile_json:
+                    p = json.loads(profile_json)
+                    return (p["embedding"], p["age"], p["gender"], p["region"], p["visits"], p["pref_cat"], p["subscription"], p["device"])
+            except Exception as e:
+                logger.warning(f"Redis profile fetch failed: {e}")
+
+        # 2. Fallback to PostgreSQL
         with get_db_cursor() as cursor:
             cursor.execute("SELECT user_embedding, age, gender, region, visits, pref_cat, subscription, device FROM Users WHERE user_id = %s", (user_id,))
-            return cursor.fetchone()
+            row = cursor.fetchone()
+            
+            # 3. Hydrate Redis in background (Cache-Aside)
+            if row and self.redis_client:
+                try:
+                    profile_data = {
+                        "embedding": row[0], "age": row[1], "gender": row[2], "region": row[3],
+                        "visits": row[4], "pref_cat": row[5], "subscription": row[6], "device": row[7]
+                    }
+                    self.redis_client.setex(f"user:profile:{user_id}", 86400, json.dumps(profile_data)) # 24h TTL
+                except: pass
+            return row
 
     def fetch_user_history(self, user_id: str, n: int = 10):
+        # 1. Try Redis
+        if self.redis_client:
+            try:
+                hist_json = self.redis_client.get(f"user:history:{user_id}")
+                if hist_json:
+                    history = json.loads(hist_json)[:n]
+                    return ([""] * (n - len(history))) + history
+            except: pass
+
+        # 2. Fallback to DB
         with get_db_cursor() as cursor:
             cursor.execute("SELECT item_id FROM Interactions WHERE user_id = %s ORDER BY action_time DESC LIMIT %s", (user_id, n))
             history = [row[0] for row in cursor.fetchall()]
+            
+            # 3. Hydrate Redis
+            if history and self.redis_client:
+                try: self.redis_client.setex(f"user:history:{user_id}", 3600, json.dumps(history)) # 1h TTL
+                except: pass
+                
             return ([""] * (n - len(history))) + history
 
     def predict_user_embedding(self, inputs, stage='stable'):
