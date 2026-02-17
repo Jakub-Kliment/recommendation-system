@@ -1,6 +1,7 @@
 import os
 import subprocess
 import logging
+import time
 from apscheduler.schedulers.blocking import BlockingScheduler
 from datetime import datetime
 
@@ -11,39 +12,34 @@ logging.basicConfig(
 )
 logger = logging.getLogger("scheduler")
 
-def run_training():
-    logger.info("Starting scheduled training job...")
-    try:
-        # Run train.py as a subprocess
-        script_path = os.path.join(os.path.dirname(__file__), 'train.py')
-        result = subprocess.run(['python3', script_path], capture_output=True, text=True)
+def run_job_with_retries(script_name, retries=3):
+    logger.info(f"Starting scheduled job: {script_name}")
+    script_path = os.path.join(os.path.dirname(__file__), script_name)
+    
+    for i in range(retries):
+        try:
+            result = subprocess.run(['python3', script_path], capture_output=True, text=True)
+            if result.returncode == 0:
+                logger.info(f"Job {script_name} completed successfully on attempt {i+1}.")
+                return True
+            else:
+                logger.error(f"Attempt {i+1} for {script_name} failed: {result.stderr}")
+        except Exception as e:
+            logger.error(f"Exception during {script_name} (Attempt {i+1}): {e}")
         
-        if result.returncode == 0:
-            logger.info("Training completed successfully.")
-            logger.info(result.stdout)
-        else:
-            logger.error("Training failed.")
-            logger.error(result.stderr)
+        if i < retries - 1:
+            logger.info(f"Retrying {script_name} in 60 seconds...")
+            import time
+            time.sleep(60)
             
-    except Exception as e:
-        logger.error(f"Error executing training job: {e}")
+    logger.critical(f"Job {script_name} failed after {retries} attempts.")
+    return False
+
+def run_training():
+    run_job_with_retries('train.py')
 
 def run_indexing():
-    logger.info("Starting scheduled indexing job...")
-    try:
-        # Run index_items.py as a subprocess
-        script_path = os.path.join(os.path.dirname(__file__), 'index_items.py')
-        result = subprocess.run(['python3', script_path], capture_output=True, text=True)
-        
-        if result.returncode == 0:
-            logger.info("Indexing completed successfully.")
-            logger.info(result.stdout)
-        else:
-            logger.error("Indexing failed.")
-            logger.error(result.stderr)
-            
-    except Exception as e:
-        logger.error(f"Error executing indexing job: {e}")
+    run_job_with_retries('index_items.py')
 
 if __name__ == "__main__":
     scheduler = BlockingScheduler()

@@ -88,3 +88,24 @@ CREATE INDEX idx_interactions_action_time ON Interactions(action_time DESC);
 CREATE INDEX idx_interactions_users_items ON Interactions(user_id, item_id);
 CREATE INDEX idx_tag_name ON Tags(tag_name);
 
+-- Model Registry for Versioning & Rollbacks
+CREATE TABLE IF NOT EXISTS ModelRegistry (
+    version_id SERIAL PRIMARY KEY,
+    model_type VARCHAR(50) NOT NULL, -- 'user_tower', 'ranking_model'
+    version_label VARCHAR(50) NOT NULL, -- e.g., '1', '2' (TFS version)
+    fs_path VARCHAR(255),
+    created_at TIMESTAMP DEFAULT NOW(),
+    metrics JSONB,
+    status VARCHAR(20) DEFAULT 'ready' -- 'training', 'ready', 'archived'
+);
+
+-- Maps a deployment stage ('stable', 'canary') to a specific version_id
+CREATE TABLE IF NOT EXISTS ModelDeployments (
+    deployment_id SERIAL PRIMARY KEY,
+    model_type VARCHAR(50) NOT NULL,
+    stage VARCHAR(20) NOT NULL, -- 'stable', 'canary', 'shadow'
+    version_id INTEGER REFERENCES ModelRegistry(version_id),
+    updated_at TIMESTAMP DEFAULT NOW(),
+    UNIQUE(model_type, stage)
+);
+

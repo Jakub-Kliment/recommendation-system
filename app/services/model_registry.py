@@ -1,12 +1,16 @@
+import logging
 from data_pipeline.db_connection import get_db_cursor
+
+logger = logging.getLogger("model_registry")
 
 class ModelRegistryService:
     def get_active_version(self, model_type: str, stage: str) -> str:
         """
-        Resolves a model type and stage (e.g., 'user_tower', 'stable') 
-        to a concrete TFS version label (e.g., '1').
+        Resolves a model type and stage to a concrete TFS version label.
+        If stage is missing, falls back to the latest 'ready' model for that type.
         """
         with get_db_cursor() as cursor:
+            # 1. Try explicit deployment stage
             cursor.execute("""
                 SELECT r.version_label
                 FROM ModelDeployments d
@@ -18,7 +22,20 @@ class ModelRegistryService:
             if result:
                 return result[0]
             
-            # Fallback defaults if registry is empty or missing
+            # 2. Fallback: Find the latest model marked as 'ready' (Golden Model discovery)
+            cursor.execute("""
+                SELECT version_label FROM ModelRegistry 
+                WHERE model_type = %s AND status = 'ready'
+                ORDER BY created_at DESC LIMIT 1
+            """, (model_type,))
+            fallback = cursor.fetchone()
+            
+            if fallback:
+                logger.warning(f"Stage '{stage}' for '{model_type}' not found. Falling back to latest ready: {fallback[0]}")
+                return fallback[0]
+            
+            # 3. Hard default for bootstrap
+            logger.error(f"No models found for '{model_type}'. Using version '1' (Bootstrap).")
             return "1"
 
     def promote_model(self, model_type: str, version_label: str, target_stage: str):

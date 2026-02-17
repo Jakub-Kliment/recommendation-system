@@ -3,6 +3,7 @@ import json
 import redis
 import asyncio
 import subprocess
+import time
 from contextlib import asynccontextmanager
 import os
 import sys
@@ -21,9 +22,26 @@ from dotenv import load_dotenv
 from prometheus_fastapi_instrumentator import Instrumentator
 from kafka import KafkaProducer
 
-# Configure Logging
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+# --- Gap 4: Structured JSON Logging ---
+class JsonFormatter(logging.Formatter):
+    def format(self, record):
+        log_entry = {
+            "timestamp": self.formatTime(record, self.datefmt),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            log_entry["exception"] = self.formatException(record.exc_info)
+        return json.dumps(log_entry)
+
 logger = logging.getLogger("recsys_api")
+handler = logging.StreamHandler()
+handler.setFormatter(JsonFormatter())
+logger.addHandler(handler)
+logger.setLevel(logging.INFO)
+# Disable propagation to avoid duplicate logs from basicConfig
+logger.propagate = False
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from data_pipeline.db_connection import get_db_cursor
@@ -42,30 +60,51 @@ class RecsysContainer:
         self._channel = None
         self.registry = ModelRegistryService()
 
-    def init_clients(self):
-        try:
-            r_host = os.getenv("REDIS_HOST", "localhost")
-            r_port = int(os.getenv("REDIS_PORT", 6379))
-            self.redis_client = redis.Redis(host=r_host, port=r_port, db=0, decode_responses=True)
-            self.redis_client.ping()
-        except: self.redis_client = None
+    def init_clients(self, retries=3):
+        # --- Gap 2: Robust Resource Management ---
+        # Initialize Redis
+        for i in range(retries):
+            try:
+                r_host = os.getenv("REDIS_HOST", "localhost")
+                r_port = int(os.getenv("REDIS_PORT", 6379))
+                self.redis_client = redis.Redis(host=r_host, port=r_port, db=0, decode_responses=True, socket_timeout=2.0)
+                self.redis_client.ping()
+                logger.info(f"Connected to Redis at {r_host}")
+                break
+            except Exception as e:
+                logger.warning(f"Redis connection attempt {i+1} failed: {e}")
+                self.redis_client = None
+                if i < retries - 1: time.sleep(1)
 
-        try:
-            k_host = os.getenv("KAFKA_HOST", "localhost")
-            k_port = os.getenv("KAFKA_PORT", "9092")
-            self.kafka_producer = KafkaProducer(
-                bootstrap_servers=[f'{k_host}:{k_port}'],
-                value_serializer=lambda x: json.dumps(x).encode('utf-8')
-            )
-        except: self.kafka_producer = None
+        # Initialize Kafka
+        for i in range(retries):
+            try:
+                k_host = os.getenv("KAFKA_HOST", "localhost")
+                k_port = os.getenv("KAFKA_PORT", "9092")
+                self.kafka_producer = KafkaProducer(
+                    bootstrap_servers=[f'{k_host}:{k_port}'],
+                    value_serializer=lambda x: json.dumps(x).encode('utf-8'),
+                    retries=3,
+                    request_timeout_ms=5000
+                )
+                logger.info(f"Connected to Kafka at {k_host}")
+                break
+            except Exception as e:
+                logger.error(f"Kafka connection attempt {i+1} failed: {e}")
+                self.kafka_producer = None
+                if i < retries - 1: time.sleep(1)
 
+        # Initialize TFS gRPC
         try:
             t_host = os.getenv("TFS_HOST", "localhost")
             t_port = os.getenv("TFS_PORT", 8500)
             self._channel = grpc.insecure_channel(f"{t_host}:{t_port}")
             self.retrieval_stub = prediction_service_pb2_grpc.PredictionServiceStub(self._channel)
             self.ranking_stub = prediction_service_pb2_grpc.PredictionServiceStub(self._channel)
-        except: self.retrieval_stub = self.ranking_stub = None
+            logger.info(f"Initialized TFS gRPC stubs for {t_host}")
+        except Exception as e:
+            logger.critical(f"Failed to initialize TFS gRPC: {e}")
+            self.retrieval_stub = self.ranking_stub = None
 
     def close(self):
         if self._channel: self._channel.close()
@@ -138,10 +177,14 @@ class RecsysContainer:
 
     def search_items(self, query_vector_list, limit, user_id):
         with get_db_cursor() as cursor:
+            # Use LEFT JOIN + NULL check (Anti-Join) for better performance than NOT IN subquery
             sql = """
-            SELECT item_id, title, category, publish_date, lang, item_embedding, 1 - (item_retrieval_embedding <=> %s::vector) as similarity
-            FROM Items WHERE item_id NOT IN (SELECT item_id FROM Interactions WHERE user_id = %s)
-            ORDER BY item_retrieval_embedding <=> %s::vector LIMIT %s
+            SELECT i.item_id, i.title, i.category, i.publish_date, i.lang, i.item_embedding, 
+                   1 - (i.item_retrieval_embedding <=> %s::vector) as similarity
+            FROM Items i
+            LEFT JOIN Interactions int ON i.item_id = int.item_id AND int.user_id = %s
+            WHERE int.interaction_id IS NULL
+            ORDER BY i.item_retrieval_embedding <=> %s::vector LIMIT %s
             """
             cursor.execute(sql, (str(query_vector_list), user_id, str(query_vector_list), limit))
             return cursor.fetchall()
@@ -167,7 +210,13 @@ class RecsysContainer:
         version_label = self.registry.get_active_version("ranking_model", stage)
 
         user_emb_str, age, gender, region, visits, pref_cat, subscription, device = user_profile
-        user_emb = np.fromstring(user_emb_str[1:-1], sep=",")
+        try:
+            user_emb = np.fromstring(user_emb_str[1:-1], sep=",").astype(np.float32)
+            if user_emb.size == 0: raise ValueError("Empty user embedding")
+        except Exception as e:
+            logger.warning(f"Ranking failed due to user embedding parse error: {e}")
+            return [{"item_id": r[0], "title": r[1], "category": r[2], "publish_date": str(r[3]), "score": float(r[6])} for r in candidates]
+
         num_candidates = len(candidates)
         rank_inputs = {
             "user_id": np.repeat(user_profile[0], 0), 
@@ -287,7 +336,13 @@ async def recommend(user_id: str, k: int = 10, background_tasks: BackgroundTasks
         if not user_profile:
             recs = _diversify_recommendations(await asyncio.to_thread(deps.get_trending_items, k * 2), k)
         else:
-            user_emb = np.fromstring(user_profile[0][1:-1], sep=",").astype(np.float32)
+            try:
+                user_emb = np.fromstring(user_profile[0][1:-1], sep=",").astype(np.float32)
+                if user_emb.size == 0: raise ValueError("Empty embedding")
+            except Exception as e:
+                logger.warning(f"Failed to parse user embedding for {user_id}, falling back to trending: {e}")
+                return _diversify_recommendations(await asyncio.to_thread(deps.get_trending_items, k * 2), k)
+
             model_inputs = {
                 "user_id": np.array([user_id], dtype=str), "user_embedding": np.expand_dims(user_emb, 0),
                 "age": np.array([user_profile[1] or 0], dtype=np.int64), "gender": np.array([str(user_profile[2] or "")], dtype=str),
@@ -331,37 +386,60 @@ def _get_user_group(user_id: str) -> str:
     elif hash_val < 90: return "treatment"
     return "shadow"
 
-def _apply_recency_boost(candidates):
-    now = datetime.datetime.now()
-    boosted = []
-    for item in candidates:
-        if not isinstance(item, dict): continue # Should not happen now
-        pub_dt = now
-        if item.get("publish_date") and item["publish_date"] != "None":
-            try: pub_dt = datetime.datetime.fromisoformat(item["publish_date"])
-            except: pass
-        decay = np.exp(-0.1 * max(0, (now - pub_dt).days))
-        item["score"] *= (1 + 0.2 * decay)
-        boosted.append(item)
-    return sorted(boosted, key=lambda x: x["score"], reverse=True)
-
-def _diversify_recommendations(candidates, k):
+def _apply_recency_boost(candidates: List[dict]):
+    """Gap 3: Vectorized Recency Boosting using NumPy."""
     if not candidates: return []
+    
+    now = datetime.datetime.now()
+    scores = np.array([float(c["score"]) for c in candidates])
+    
+    # Extract days since publication efficiently
+    days_ago = []
+    for c in candidates:
+        try:
+            pub_dt = datetime.datetime.fromisoformat(c["publish_date"]) if c.get("publish_date") and c["publish_date"] != "None" else now
+            days_ago.append(max(0, (now - pub_dt).days))
+        except:
+            days_ago.append(0)
+    
+    days_ago = np.array(days_ago)
+    # Apply exponential decay: boosted_score = score * (1 + 0.2 * e^(-0.1 * days))
+    boost = 1.0 + 0.2 * np.exp(-0.1 * days_ago)
+    final_scores = scores * boost
+    
+    for i, c in enumerate(candidates):
+        c["score"] = float(final_scores[i])
+        
+    return sorted(candidates, key=lambda x: x["score"], reverse=True)
+
+def _diversify_recommendations(candidates: List[dict], k: int):
+    """Gap 3: Optimized Diversification logic."""
+    if not candidates: return []
+    
+    # BBC-tier logic: Maximum 30% from the same category
     cap = max(2, int(k * 0.3))
-    selected, counts, skipped = [], {}, []
+    selected = []
+    category_counts = {}
+    
+    # Single-pass selection
     for item in candidates:
         cat = item.get("category", "Unknown")
-        if counts.get(cat, 0) < cap:
+        count = category_counts.get(cat, 0)
+        if count < cap:
             selected.append(item)
-            counts[cat] = counts.get(cat, 0) + 1
-        else:
-            skipped.append(item)
-    
-    # Backfill ONLY if we don't have enough items
+            category_counts[cat] = count + 1
+        if len(selected) >= k:
+            break
+            
+    # If we didn't reach K due to capping, fill with remaining items (already sorted)
     if len(selected) < k:
-        needed = k - len(selected)
-        selected.extend(skipped[:needed])
-        
+        already_selected_ids = {item["item_id"] for item in selected}
+        for item in candidates:
+            if item["item_id"] not in already_selected_ids:
+                selected.append(item)
+                if len(selected) >= k:
+                    break
+                    
     return selected[:k]
 
 def _run_shadow_inference(deps, user_profile, user_history, inputs, rows):

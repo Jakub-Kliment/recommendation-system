@@ -19,6 +19,7 @@ import sys
 import tensorflow as tf
 import numpy as np
 import json
+import datetime
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -30,10 +31,27 @@ from models.item_model import ItemModel
 from models.ranking_model import RankingModel
 from data_pipeline.build_ranking_dataset import build_ranking_dataset_from_tfrecords
 
+def validate_training_data(data_dir, tfrecord_path):
+    """Gap 1: Ensure TFRecords and Metadata exist and are valid."""
+    metadata_path = os.path.join(data_dir, "metadata.json")
+    if not os.path.exists(metadata_path): return False
+    if not os.path.exists(tfrecord_path) or os.path.getsize(tfrecord_path) == 0: return False
+    try:
+        with open(metadata_path, "r") as f:
+            meta = json.load(f)
+            if "vocabularies" not in meta or "stats" not in meta: return False
+    except: return False
+    return True
+
 def train_ranker():
     data_dir = os.path.join(os.path.dirname(__file__), '../data/processed')
-    metadata_path = os.path.join(data_dir, "metadata.json")
     tfrecord_path = os.path.join(data_dir, "ranking.tfrecord")
+    metadata_path = os.path.join(data_dir, "metadata.json")
+
+    # --- Gap 1: Data Safety Check ---
+    if not validate_training_data(data_dir, tfrecord_path):
+        print("Ranking Training aborted due to invalid data.")
+        sys.exit(1)
 
     print(f"Loading metadata from {metadata_path}...")
     with open(metadata_path, "r") as f:
@@ -77,15 +95,18 @@ def train_ranker():
     print(f"Starting Ranking Training for {epochs} epochs...")
     model.fit(train_ds, epochs=epochs, validation_data=test_ds)
     
-    # Save to a fixed path for TFS (Version 1)
-    base_save_path = os.path.join(os.path.dirname(__file__), '../saved_models/ranking/1')
-    if os.path.exists(base_save_path):
-        import shutil
-        shutil.rmtree(base_save_path)
-    os.makedirs(base_save_path, exist_ok=True)
+    # Save to a versioned path for atomic TFS updates
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    base_save_dir = os.path.join(os.path.dirname(__file__), '../saved_models', f"{timestamp}_ranker")
+    os.makedirs(base_save_dir, exist_ok=True)
     
-    print(f"Saving Ranking Model to {base_save_path}...")
-    tf.saved_model.save(model, base_save_path)
+    ranking_save_path = os.path.join(base_save_dir, 'ranking_model', '1')
+    
+    print(f"Saving Ranking Model to {ranking_save_path}...")
+    tf.saved_model.save(model, ranking_save_path)
+    
+    print(f"Ranking Training Complete. Model saved in {base_save_dir}")
+
 
 if __name__ == "__main__":
     train_ranker()
