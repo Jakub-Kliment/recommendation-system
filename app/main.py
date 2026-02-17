@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from typing import List, Optional
 from dotenv import load_dotenv
 from prometheus_fastapi_instrumentator import Instrumentator
+from kafka import KafkaProducer
 
 # Configure Logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -37,6 +38,7 @@ class RecsysContainer:
         self.retrieval_stub = None
         self.ranking_stub = None
         self.redis_client = None
+        self.kafka_producer = None
         self._channel = None
         self.registry = ModelRegistryService()
 
@@ -49,6 +51,15 @@ class RecsysContainer:
         except: self.redis_client = None
 
         try:
+            k_host = os.getenv("KAFKA_HOST", "localhost")
+            k_port = os.getenv("KAFKA_PORT", "9092")
+            self.kafka_producer = KafkaProducer(
+                bootstrap_servers=[f'{k_host}:{k_port}'],
+                value_serializer=lambda x: json.dumps(x).encode('utf-8')
+            )
+        except: self.kafka_producer = None
+
+        try:
             t_host = os.getenv("TFS_HOST", "localhost")
             t_port = os.getenv("TFS_PORT", 8500)
             self._channel = grpc.insecure_channel(f"{t_host}:{t_port}")
@@ -58,6 +69,7 @@ class RecsysContainer:
 
     def close(self):
         if self._channel: self._channel.close()
+        if self.kafka_producer: self.kafka_producer.close()
 
     # --- Data & Model Methods (Injectable) ---
     def fetch_user_profile(self, user_id: str):
@@ -195,11 +207,24 @@ class RecsysContainer:
         return sorted(ranked, key=lambda x: x["score"], reverse=True)
 
     def save_interaction(self, event):
+        # 1. Save to DB (System of Record)
         with get_db_cursor(commit=True) as cursor:
             cursor.execute("""
                 INSERT INTO Interactions (user_id, item_id, interaction_type, duration, event_data, experiment_group, action_time)
                 VALUES (%s, %s, %s, make_interval(secs => %s), %s, %s, NOW())
             """, (event.user_id, event.item_id, event.interaction_type, event.duration, json.dumps(event.event_data), event.experiment_group))
+            
+        # 2. Publish to Kafka (Real-time Stream)
+        if self.kafka_producer:
+            try:
+                self.kafka_producer.send('interactions', {
+                    "user_id": event.user_id,
+                    "item_id": event.item_id,
+                    "interaction_type": event.interaction_type,
+                    "timestamp": datetime.datetime.now().isoformat()
+                })
+            except Exception as e:
+                logger.error(f"Kafka publish failed: {e}")
 
     def save_impression(self, user_id: str, item_ids: List[str], experiment_group: str):
         with get_db_cursor(commit=True) as cursor:

@@ -19,3 +19,4 @@ great_expectations
 sentence-transformers
 transformers
 torch
+kafka-python
