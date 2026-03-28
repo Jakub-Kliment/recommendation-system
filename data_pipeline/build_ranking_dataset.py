@@ -14,9 +14,6 @@ def _parse_ranking_fn(example_proto):
         "share_label": features.pop("share_label"),
     }
     
-    # We don't need these IDs for training the model itself, 
-    # but they might be in the features if we need them for debugging.
-    # The models usually only care about embeddings and metadata.
     if "user_id" in features:
         features.pop("user_id")
     if "item_id" in features:
@@ -45,7 +42,6 @@ def build_ranking_dataset(negatives_per_positive=10, batch_size=128):
     """
     df_pos = build_training_dataframe()
     
-    # Define Multiple Labels for MTL
     df_pos["click_label"] = 1.0
     df_pos["read_label"] = df_pos["interaction_type"].apply(
         lambda x: 1.0 if x in ["read", "like", "comment", "donate"] else 0.0
@@ -62,7 +58,7 @@ def build_ranking_dataset(negatives_per_positive=10, batch_size=128):
     sampled_item_ids = np.random.choice(all_item_ids, size=num_negatives)
     users_repeated = np.repeat(users, negatives_per_positive)
     
-    # Negative DataFrame (All labels are 0.0)
+    # Negative DataFrame 
     df_neg = pd.DataFrame({
         "user_id": users_repeated,
         "item_id": sampled_item_ids,
@@ -71,7 +67,7 @@ def build_ranking_dataset(negatives_per_positive=10, batch_size=128):
         "share_label": 0.0
     })
     
-    # FILTER: Remove negative samples that are actually positive interactions (Vectorized)
+    # FILTER: Remove negative samples that are actually positive interactions
     df_neg = df_neg.merge(
         df_pos[["user_id", "item_id"]], 
         on=["user_id", "item_id"], 
@@ -125,7 +121,6 @@ def build_ranking_dataset(negatives_per_positive=10, batch_size=128):
             sample = data_dict[col].iloc[0] if len(data_dict[col]) > 0 else None
             
             if col == "history":
-                 # history is already list of strings, just stack
                  data_dict[col] = np.stack(data_dict[col].values)
             elif isinstance(sample, str):
                  data_dict[col] = np.stack(data_dict[col].apply(lambda x: np.fromstring(x[1:-1], sep=",") if isinstance(x, str) else np.zeros(384)).values)
@@ -150,7 +145,6 @@ def build_ranking_dataset(negatives_per_positive=10, batch_size=128):
         features["user_embedding"] = tf.cast(features["user_embedding"], tf.float32)
         features["item_embedding"] = tf.cast(features["item_embedding"], tf.float32)
         
-        # Multiple Labels for MTL
         labels = {
             "click_label": tf.cast(row["click_label"], tf.float32),
             "read_label": tf.cast(row["read_label"], tf.float32),

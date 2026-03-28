@@ -40,7 +40,6 @@ def setup_registry_tables():
         cursor.execute("SELECT COUNT(*) FROM ModelRegistry")
         if cursor.fetchone()[0] == 0:
             print("Seeding initial registry data...")
-            # Mock versions corresponding to what TFS might have loaded
             cursor.execute("""
                 INSERT INTO ModelRegistry (model_type, version_label, status)
                 VALUES 

@@ -39,10 +39,7 @@ def calculate_ctr(group: str, window_minutes: int = 60):
 def evaluate_and_rollback():
     registry = ModelRegistryService()
     
-    # We compare 'treatment' (canary) vs 'control' (stable)
-    # Note: In our recommend logic, group 'treatment' maps to 'canary' stage
-    # and 'control' maps to 'stable' stage.
-    
+    # We compare 'treatment' (canary) vs 'control' (stable)    
     logger.info("Evaluating Canary performance...")
     control_ctr = calculate_ctr("control")
     treatment_ctr = calculate_ctr("treatment")

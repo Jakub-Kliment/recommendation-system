@@ -60,10 +60,8 @@ def build_training_dataframe():
     items = load_items()
     interactions = load_interactions()
 
-    # Sort by time to build sequences
     interactions = interactions.sort_values(["user_id", "action_time"])
 
-    # Generate history (last 10 item_ids)
     def _generate_history_series(item_ids_series, n=10):
         item_ids = item_ids_series.tolist()
         history_list = []
@@ -86,7 +84,6 @@ def build_training_dataframe():
             df[col] = df[col].astype("int64") // 10**9
 
     if "duration" in df.columns:
-        # Ensure duration is timedelta
         df["duration"] = pd.to_timedelta(df["duration"])
         df["duration"] = df["duration"].dt.total_seconds().fillna(0).astype("int32")
 

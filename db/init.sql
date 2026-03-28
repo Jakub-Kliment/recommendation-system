@@ -91,12 +91,12 @@ CREATE INDEX idx_tag_name ON Tags(tag_name);
 -- Model Registry for Versioning & Rollbacks
 CREATE TABLE IF NOT EXISTS ModelRegistry (
     version_id SERIAL PRIMARY KEY,
-    model_type VARCHAR(50) NOT NULL, -- 'user_tower', 'ranking_model'
-    version_label VARCHAR(50) NOT NULL, -- e.g., '1', '2' (TFS version)
+    model_type VARCHAR(50) NOT NULL,
+    version_label VARCHAR(50) NOT NULL,
     fs_path VARCHAR(255),
     created_at TIMESTAMP DEFAULT NOW(),
     metrics JSONB,
-    status VARCHAR(20) DEFAULT 'ready' -- 'training', 'ready', 'archived'
+    status VARCHAR(20) DEFAULT 'ready'
 );
 
 -- Maps a deployment stage ('stable', 'canary') to a specific version_id

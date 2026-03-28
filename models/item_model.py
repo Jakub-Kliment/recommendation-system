@@ -29,22 +29,19 @@ class ItemModel(tf.keras.Model):
             )
 
         # 2. Numerical (Temporal) - Logarithmic Freshness
-        # We transform publish_date into 'age' in seconds, then log-scale it.
-        # This normalization layer will handle the log-transformed values.
         self.freshness_normalization = tf.keras.layers.Normalization(axis=None)
 
         # 3. Dense Tower (ResNet-like)
-        # Projection layer to get to hidden dimension
         self.projection = tf.keras.layers.Dense(256, activation="relu")
         
         # Residual Blocks
         self.res_blocks = []
-        for _ in range(2): # Depth of 2 blocks
+        for _ in range(2):
             self.res_blocks.append(tf.keras.Sequential([
                 tf.keras.layers.Dense(256, activation="relu"),
                 tf.keras.layers.BatchNormalization(),
                 tf.keras.layers.Dropout(0.1),
-                tf.keras.layers.Dense(256) # Linear output for addition
+                tf.keras.layers.Dense(256)
             ]))
 
         # Final compression
@@ -62,7 +59,7 @@ class ItemModel(tf.keras.Model):
             self.freshness_normalization.set_weights([
                 np.array(stats["freshness"]["mean"], dtype=np.float32),
                 np.array(stats["freshness"]["variance"], dtype=np.float32),
-                np.array(1, dtype=np.int64) # count
+                np.array(1, dtype=np.int64)
             ])
 
     def call(self, inputs):
@@ -76,7 +73,7 @@ class ItemModel(tf.keras.Model):
         # B. Numerical (Temporal) - Logarithmic Freshness
         # current_time is passed in features during training/inference
         # age = max(0, current_time - publish_date)
-        # freshness = log(1 + age / 3600)  # scale by hour
+        # freshness = log(1 + age / 3600) 
         pub_date = tf.cast(inputs["publish_date"], tf.float32)
         curr_time = tf.cast(inputs.get("action_time", tf.timestamp()), tf.float32)
         
@@ -94,7 +91,6 @@ class ItemModel(tf.keras.Model):
         x = self.projection(concat_inputs)
         
         for block in self.res_blocks:
-            # Skip connection
             x = x + block(x)
             x = tf.nn.relu(x) # Activation after addition
             

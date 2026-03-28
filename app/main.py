@@ -22,7 +22,6 @@ from dotenv import load_dotenv
 from prometheus_fastapi_instrumentator import Instrumentator
 from kafka import KafkaProducer
 
-# --- Gap 4: Structured JSON Logging ---
 class JsonFormatter(logging.Formatter):
     def format(self, record):
         log_entry = {
@@ -40,7 +39,6 @@ handler = logging.StreamHandler()
 handler.setFormatter(JsonFormatter())
 logger.addHandler(handler)
 logger.setLevel(logging.INFO)
-# Disable propagation to avoid duplicate logs from basicConfig
 logger.propagate = False
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -61,7 +59,6 @@ class RecsysContainer:
         self.registry = ModelRegistryService()
 
     def init_clients(self, retries=3):
-        # --- Gap 2: Robust Resource Management ---
         # Initialize Redis
         for i in range(retries):
             try:
@@ -110,7 +107,7 @@ class RecsysContainer:
         if self._channel: self._channel.close()
         if self.kafka_producer: self.kafka_producer.close()
 
-    # --- Data & Model Methods (Injectable) ---
+    # --- Data & Model Methods ---
     def fetch_user_profile(self, user_id: str):
         # 1. Try Redis Feature Store first
         if self.redis_client:
@@ -163,7 +160,6 @@ class RecsysContainer:
     def predict_user_embedding(self, inputs, stage='stable'):
         if self.retrieval_stub is None: raise RuntimeError("retrieval_stub is not initialized")
         
-        # Resolve stage (stable/canary) to actual TFS version label
         version_label = self.registry.get_active_version("user_tower", stage)
         
         request = predict_pb2.PredictRequest()
@@ -177,7 +173,6 @@ class RecsysContainer:
 
     def search_items(self, query_vector_list, limit, user_id):
         with get_db_cursor() as cursor:
-            # Use LEFT JOIN + NULL check (Anti-Join) for better performance than NOT IN subquery
             sql = """
             SELECT i.item_id, i.title, i.category, i.publish_date, i.lang, i.item_embedding, 
                    1 - (i.item_retrieval_embedding <=> %s::vector) as similarity
@@ -256,7 +251,7 @@ class RecsysContainer:
         return sorted(ranked, key=lambda x: x["score"], reverse=True)
 
     def save_interaction(self, event):
-        # 1. Save to DB (System of Record)
+        # 1. Save to DB
         with get_db_cursor(commit=True) as cursor:
             cursor.execute("""
                 INSERT INTO Interactions (user_id, item_id, interaction_type, duration, event_data, experiment_group, action_time)
@@ -317,9 +312,8 @@ async def recommend(user_id: str, k: int = 10, background_tasks: BackgroundTasks
     if deps.retrieval_stub is None: raise HTTPException(status_code=500, detail="TFS connection error")
 
     group = _get_user_group(user_id)
-    # Map experiment group to 'stage'
     stage = 'canary' if group == 'treatment' else 'stable' 
-    if group == 'shadow': stage = 'stable' # Shadow gets stable but triggers canary in background
+    if group == 'shadow': stage = 'stable'
 
     cache_key = f"rec:{user_id}:{k}"
     
@@ -393,7 +387,6 @@ def _apply_recency_boost(candidates: List[dict]):
     now = datetime.datetime.now()
     scores = np.array([float(c["score"]) for c in candidates])
     
-    # Extract days since publication efficiently
     days_ago = []
     for c in candidates:
         try:
@@ -416,12 +409,11 @@ def _diversify_recommendations(candidates: List[dict], k: int):
     """Gap 3: Optimized Diversification logic."""
     if not candidates: return []
     
-    # BBC-tier logic: Maximum 30% from the same category
+    # Maximum 30% from the same category
     cap = max(2, int(k * 0.3))
     selected = []
     category_counts = {}
     
-    # Single-pass selection
     for item in candidates:
         cat = item.get("category", "Unknown")
         count = category_counts.get(cat, 0)
@@ -431,7 +423,7 @@ def _diversify_recommendations(candidates: List[dict], k: int):
         if len(selected) >= k:
             break
             
-    # If we didn't reach K due to capping, fill with remaining items (already sorted)
+    # If we didn't reach K due to capping, fill with remaining items
     if len(selected) < k:
         already_selected_ids = {item["item_id"] for item in selected}
         for item in candidates:

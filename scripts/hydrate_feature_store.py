@@ -57,7 +57,6 @@ def hydrate():
         ) t
         GROUP BY user_id
     """
-    # Note: For massive scale, we'd stream this too, but for now array_agg is fine
     history_data = query(sql_history)
     
     pipe = r.pipeline()

@@ -70,14 +70,14 @@ class UserModel(tf.keras.Model):
             self.age_normalization.set_weights([
                 np.array(stats["age"]["mean"], dtype=np.float32),
                 np.array(stats["age"]["variance"], dtype=np.float32),
-                np.array(1, dtype=np.int64) # count
+                np.array(1, dtype=np.int64)
             ])
         if "visits" in stats:
             self.visits_normalization.build((None,))
             self.visits_normalization.set_weights([
                 np.array(stats["visits"]["mean"], dtype=np.float32),
                 np.array(stats["visits"]["variance"], dtype=np.float32),
-                np.array(1, dtype=np.int64) # count
+                np.array(1, dtype=np.int64)
             ])
 
     def call(self, inputs):

@@ -71,7 +71,6 @@ def train_ranker():
     train_ds = build_ranking_dataset_from_tfrecords(tfrecord_path, batch_size=128)
     
     # Split Train/Test (80/20 Split)
-    # Note: For production, we'd ideally have separate TFRecords for train/test
     ds_unbatched = train_ds.unbatch()
     
     test_ds = ds_unbatched.enumerate().filter(lambda x, y: x % 5 == 0).map(lambda x, y: y).batch(128)

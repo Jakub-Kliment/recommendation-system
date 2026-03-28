@@ -5,7 +5,6 @@ import time
 from apscheduler.schedulers.blocking import BlockingScheduler
 from datetime import datetime
 
-# Configure Logging
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",

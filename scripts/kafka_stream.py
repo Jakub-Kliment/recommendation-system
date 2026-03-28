@@ -53,10 +53,9 @@ def consume_stream():
                 else:
                     history = []
                 
-                # Prepend new item (Dedup if needed, simplified here)
                 if item_id not in history:
                     history.insert(0, item_id)
-                    history = history[:20] # Keep max 20
+                    history = history[:20]
                     
                     r.setex(key, 3600 * 24, json.dumps(history))
                     logger.info(f"Updated history for user {user_id}: +{item_id}")

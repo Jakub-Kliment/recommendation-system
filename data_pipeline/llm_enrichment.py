@@ -24,7 +24,6 @@ def enrich_items(batch_size: int = 32, force_refresh: bool = False):
     """
     logger.info("Fetching items for enrichment...")
     
-    # Only fetch items that need enrichment
     if force_refresh:
         sql = "SELECT item_id, title, category FROM Items"
     else:
@@ -40,7 +39,6 @@ def enrich_items(batch_size: int = 32, force_refresh: bool = False):
     embed_model = SentenceTransformer('all-MiniLM-L6-v2')
     classifier = pipeline("zero-shot-classification", model="facebook/bart-large-mnli", device=-1) # device=-1 for CPU, 0 for GPU
     
-    # Process in batches
     for i in range(0, len(items_df), batch_size):
         batch = items_df.iloc[i : i + batch_size]
         texts = [f"{row['title']} {row['category']}" for _, row in batch.iterrows()]
@@ -49,8 +47,7 @@ def enrich_items(batch_size: int = 32, force_refresh: bool = False):
             # 1. Batch Semantic Embeddings
             embeddings = embed_model.encode(texts, batch_size=batch_size, show_progress_bar=False)
             
-            # 2. Batch Topic Classification (Bart supports batching via pipeline)
-            # Note: pipeline handles internal loop, but we can pass list of texts
+            # 2. Batch Topic Classification
             classifications = classifier(texts, candidate_labels=TOPICS, multi_label=False)
             
             with get_db_cursor(commit=True) as cursor:
@@ -68,7 +65,7 @@ def enrich_items(batch_size: int = 32, force_refresh: bool = False):
             
         except Exception as e:
             logger.error(f"Failed to process batch starting at index {i}: {e}")
-            continue # Continue to next batch instead of crashing
+            continue
             
     logger.info("LLM Enrichment complete.")
             

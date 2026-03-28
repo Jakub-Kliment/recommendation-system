@@ -90,7 +90,6 @@ def serialize_data():
     metadata = {"vocabularies": {}, "stats": {}}
     
     with get_db_cursor() as cursor:
-        # Vocabularies
         cat_features = ["gender", "region", "pref_cat", "subscription", "device"]
         for feat in cat_features:
             cursor.execute(f"SELECT DISTINCT {feat}::text FROM Users WHERE {feat} IS NOT NULL")
@@ -130,11 +129,10 @@ def serialize_data():
         json.dump(metadata, f)
     print(f"Metadata saved to {metadata_path}")
 
-    # Load items for negative sampling features (fits in memory for now)
     print("Loading items for negative sampling...")
     items_df = load_items()
     items_map = items_df.set_index("item_id").to_dict('index')
-    # Convert item_embeddings in map
+
     for item_id in items_map:
         it = items_map[item_id]
         if isinstance(it["publish_date"], pd.Timestamp):
@@ -150,7 +148,7 @@ def serialize_data():
         if cat not in items_by_cat:
             items_by_cat[cat] = []
         items_by_cat[cat].append(item_id)
-    # Convert to numpy arrays for faster sampling
+
     for cat in items_by_cat:
         items_by_cat[cat] = np.array(items_by_cat[cat])
 

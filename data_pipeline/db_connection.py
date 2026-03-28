@@ -58,7 +58,6 @@ def query_stream(sql: str, chunk_size: int = 10000):
     cursor_name = f"recsys_stream_{threading.get_ident()}_{os.urandom(4).hex()}"
     
     try:
-        # We need a named cursor for server-side cursors in psycopg2
         with conn.cursor(name=cursor_name) as cursor:
             cursor.execute(sql)
             colnames = [desc[0] for desc in cursor.description]
