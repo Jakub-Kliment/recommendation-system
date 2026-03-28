@@ -9,8 +9,15 @@
 saved_models/
 data/raw/
 data/processed/
+db/data/
 
 .pytest_cache/
 .coverage
 htmlcov/
 .hypothesis/
+
+*.log
+.DS_Store
+.vscode/
+.idea/
+pdist-*.txt
