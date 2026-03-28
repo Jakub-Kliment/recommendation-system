@@ -40,6 +40,8 @@ services:
       - POSTGRES_PORT=5432
       - REDIS_HOST=cache
       - REDIS_PORT=6379
+      - KAFKA_HOST=kafka
+      - KAFKA_PORT=9092
       - TFS_HOST=tfs-retrieval
       - TFS_PORT=8500
     depends_on:
@@ -95,6 +97,8 @@ services:
       - POSTGRES_PORT=5432
       - REDIS_HOST=cache
       - REDIS_PORT=6379
+      - KAFKA_HOST=kafka
+      - KAFKA_PORT=9092
     depends_on:
       db:
         condition: service_healthy

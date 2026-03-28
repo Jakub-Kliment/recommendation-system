@@ -187,30 +187,28 @@ class RecsysContainer:
     def get_trending_items(self, limit):
         with get_db_cursor() as cursor:
             cursor.execute("""
-                SELECT i.item_id, i.title, i.category, COUNT(int.interaction_id) as popularity
+                SELECT i.item_id, i.title, i.category, COUNT(int.interaction_id) as popularity, i.publish_date
                 FROM Items i JOIN Interactions int ON i.item_id = int.item_id
                 WHERE int.action_time > NOW() - INTERVAL '7 days'
-                GROUP BY i.item_id, i.title, i.category ORDER BY popularity DESC LIMIT %s
+                GROUP BY i.item_id, i.title, i.category, i.publish_date ORDER BY popularity DESC LIMIT %s
             """, (limit,))
-            return [{"item_id": r[0], "title": r[1], "category": r[2], "score": float(r[3]), "publish_date": "None"} for r in cursor.fetchall()]
+            return [{"item_id": r[0], "title": r[1], "category": r[2], "score": float(r[3]), "publish_date": r[4].isoformat() if hasattr(r[4], 'isoformat') else str(r[4])} for r in cursor.fetchall()]
 
     def rank_candidates(self, user_profile, user_history, candidates, stage='stable'):
         if not candidates: return []
         
-        # Fallback to returning candidates as dicts if ranking service is unavailable
         if self.ranking_stub is None:
-            return [{"item_id": r[0], "title": r[1], "category": r[2], "publish_date": str(r[3]), "score": float(r[6])} for r in candidates]
+            return [{"item_id": r[0], "title": r[1], "category": r[2], "publish_date": r[3].isoformat() if hasattr(r[3], 'isoformat') else str(r[3]), "score": float(r[6])} for r in candidates]
 
-        # Resolve stage to TFS version
         version_label = self.registry.get_active_version("ranking_model", stage)
 
         user_emb_str, age, gender, region, visits, pref_cat, subscription, device = user_profile
         try:
-            user_emb = np.fromstring(user_emb_str[1:-1], sep=",").astype(np.float32)
+            user_emb = np.array(user_emb_str[1:-1].split(','), dtype=np.float32)
             if user_emb.size == 0: raise ValueError("Empty user embedding")
         except Exception as e:
             logger.warning(f"Ranking failed due to user embedding parse error: {e}")
-            return [{"item_id": r[0], "title": r[1], "category": r[2], "publish_date": str(r[3]), "score": float(r[6])} for r in candidates]
+            return [{"item_id": r[0], "title": r[1], "category": r[2], "publish_date": r[3].isoformat() if hasattr(r[3], 'isoformat') else str(r[3]), "score": float(r[6])} for r in candidates]
 
         num_candidates = len(candidates)
         rank_inputs = {
@@ -227,9 +225,15 @@ class RecsysContainer:
         }
         item_embeddings, categories, langs, publish_dates = [], [], [], []
         for row in candidates:
-            item_embeddings.append(np.fromstring(row[5][1:-1], sep=",") if isinstance(row[5], str) else np.zeros(384))
+            item_emb_str = row[5]
+            if isinstance(item_emb_str, str):
+                item_embeddings.append(np.array(item_emb_str[1:-1].split(','), dtype=np.float32))
+            else:
+                item_embeddings.append(np.zeros(384, dtype=np.float32))
+                
             categories.append(row[2]); langs.append(row[4] or "en")
-            publish_dates.append(int(row[3].timestamp()) if isinstance(row[3], (datetime.datetime, pd.Timestamp)) else 0)
+            publish_dates.append(int(row[3].timestamp()) if hasattr(row[3], 'timestamp') else 0)
+            
         rank_inputs.update({"item_embedding": np.stack(item_embeddings).astype(np.float32), "category": np.array(categories).astype(str),
                             "lang": np.array(langs).astype(str), "publish_date": np.array(publish_dates).astype(np.int64)})
         
@@ -247,8 +251,9 @@ class RecsysContainer:
         ranked = []
         for i, row in enumerate(candidates):
             score = (0.3 * c_s[i]) + (0.4 * r_s[i]) + (0.3 * s_s[i])
-            ranked.append({"item_id": row[0], "title": row[1], "category": row[2], "publish_date": str(row[3]), "score": float(score)})
+            ranked.append({"item_id": row[0], "title": row[1], "category": row[2], "publish_date": row[3].isoformat() if hasattr(row[3], 'isoformat') else str(row[3]), "score": float(score)})
         return sorted(ranked, key=lambda x: x["score"], reverse=True)
+
 
     def save_interaction(self, event):
         # 1. Save to DB
@@ -331,7 +336,7 @@ async def recommend(user_id: str, k: int = 10, background_tasks: BackgroundTasks
             recs = _diversify_recommendations(await asyncio.to_thread(deps.get_trending_items, k * 2), k)
         else:
             try:
-                user_emb = np.fromstring(user_profile[0][1:-1], sep=",").astype(np.float32)
+                user_emb = np.array(user_profile[0][1:-1].split(','), dtype=np.float32)
                 if user_emb.size == 0: raise ValueError("Empty embedding")
             except Exception as e:
                 logger.warning(f"Failed to parse user embedding for {user_id}, falling back to trending: {e}")
