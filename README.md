@@ -18,6 +18,7 @@ Internal recommendation service.
 *   **ML:** TensorFlow 2.15, TensorFlow Recommenders (TFRS)
 *   **Database:** PostgreSQL 16 + `pgvector`
 *   **Cache:** Redis
+*   **Messaging:** Kafka
 *   **Task Scheduling:** APScheduler
 *   **Deployment:** Docker Compose
 
@@ -48,18 +49,63 @@ Triggers a background training job to update models with the latest interaction 
 *   `GET /health`: Basic status check.
 *   `GET /metrics`: Prometheus formatted performance data.
 
-## Deployment
+## Environment Configuration
 
-1.  **Environment Setup:** Create a `.env` file with `POSTGRES_USER`, `POSTGRES_PASSWORD`, etc.
-2.  **Start Stack:**
-    ```bash
-    docker build -t newsletter_app:prod .
-    docker-compose -f docker-compose.prod.yml up -d
-    ```
-3.  **Run Tests:**
-    ```bash
-    ./run_tests.sh
-    ```
+Create a `.env` file in the root directory. The following variables are required:
+
+### Database (PostgreSQL + pgvector)
+*   `POSTGRES_USER`: Database username.
+*   `POSTGRES_PASSWORD`: Database password.
+*   `POSTGRES_DB`: Name of the database (default: `newsletter`).
+*   `POSTGRES_HOST`: Database host (default: `db`).
+*   `POSTGRES_PORT`: Database port (default: `5432`).
+
+### Caching (Redis)
+*   `REDIS_HOST`: Redis host (default: `cache`).
+*   `REDIS_PORT`: Redis port (default: `6379`).
+
+### Real-time Streaming (Kafka)
+*   `KAFKA_HOST`: Kafka broker host (default: `kafka`).
+*   `KAFKA_PORT`: Kafka broker port (default: `9092`).
+
+### Model Serving (TensorFlow Serving)
+*   `TFS_HOST`: TensorFlow Serving host (default: `tfs-retrieval`).
+*   `TFS_PORT`: TensorFlow Serving gRPC port (default: `8500`).
+
+## Deployment Instructions
+
+### 1. Build and Launch
+Build the API image and start all services (API, Worker, Database, Redis, Kafka, and TensorFlow Serving) using Docker Compose:
+
+```bash
+# Build the production image
+docker build -t newsletter_app:prod .
+
+# Start the stack in detached mode
+docker-compose -f docker-compose.prod.yml up -d
+```
+
+### 2. Verify Deployment
+Check that the services are healthy and monitoring for connections:
+
+```bash
+# Check API health
+curl http://localhost:8000/health
+
+# Monitor logs
+docker-compose -f docker-compose.prod.yml logs -f
+```
+
+### 3. Initial Setup & Training
+The scheduler runs daily at 02:00 AM. To manually populate the system or retrain immediately, run these commands:
+
+```bash
+# Trigger training inside the worker container
+docker exec -it newsletter_worker_prod python scripts/train.py
+
+# Trigger item indexing
+docker exec -it newsletter_worker_prod python scripts/index_items.py
+```
 
 ## Architecture
 
